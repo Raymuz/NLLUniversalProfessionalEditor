@@ -1,22 +1,9 @@
-"""Original V5 notebook code assembled in original execution order. No LLM rewrite substitute."""
-from __future__ import annotations
-
-# ===== SOURCE NOTEBOOK CELL 2 =====
-#@title 2. Runtime feature configuration (change before running the remaining cells)
-# Core paraphrasing is local and deterministic. Optional analytical models download once and are cached.
-ENABLE_STANZA = False       # constituency cross-check
-ENABLE_STS = True           # semantic similarity (soft feature)
-ENABLE_NLI = True           # bidirectional entailment gate
-ENABLE_MLM = False          # masked-token lexical candidate filter only
-ENABLE_LANGUAGE_TOOL = False
-ENABLE_ONLINE_OEWN = False  # cached Open English WordNet fallback
-DEFAULT_PARAGRAPH_BATCH = 20
-print("Configuration saved. Optional models load lazily when selected in the UI.")
+"""NLL V7.2 serialized engine source."""
 
 
-# ===== SOURCE NOTEBOOK CELL 3 =====
+# ===== SOURCE: runtime/cell3.py =====
 #@title 3. Contracts, resources, disciplines, and document protection
-
+from __future__ import annotations
 import os,re,json,html,time,traceback,statistics
 from pathlib import Path
 import uuid
@@ -30,7 +17,7 @@ DISCLAIMER="Observable style-pattern index only; not proof/probability of AI aut
 CODES={"NO_PATTERN_COVERAGE","PARSE_FAILURE","CANDIDATE_GENERATION_FAILURE","REALIZATION_FAILURE","SEMANTIC_REJECTION","TERMINOLOGY_REJECTION","POLARITY_REJECTION","MODALITY_REJECTION","QUANTITY_REJECTION","ENUMERATION_REJECTION","GRAMMAR_REJECTION","RANKING_EMPTY","INSUFFICIENT_REWRITE","SUCCESS","NOT_TARGETED"}
 @dataclass
 class Config:
-    stanza:bool=False;sts:bool=True;nli:bool=True;mlm:bool=False;lt:bool=False;online:bool=False;batch:int=20;near_copy:float=.965;min_sts:float=.72;min_nli:float=.58;out:str="/tmp/nll_outputs";cache:str="/tmp/nll_cache"
+    stanza:bool=False;sts:bool=True;nli:bool=True;mlm:bool=False;lt:bool=False;online:bool=False;batch:int=20;near_copy:float=.965;min_sts:float=.72;min_nli:float=.58;out:str="/content/nll_outputs";cache:str="/content/nll_cache"
 @dataclass
 class Profile:name:str;keywords:set[str];phrases:set[str];immutable:set[str]=field(default_factory=set);concepts:set[str]=field(default_factory=set)
 @dataclass
@@ -45,7 +32,7 @@ class Candidate:text:str;lane:str;family:str;reason:str;priority:float=.5;checks
 class SentenceResult:original:str;revised:str;status:str;families:list;family:str|None;reason:str;alternatives:list;validation:dict;diagnostics:dict
 @dataclass
 class DocumentResult:original:str;revised:str;workflow:str;mode:str;discipline:str;routing:list;pattern_score:float;band:str;findings:list;sentences:list;warnings:list;runtime:dict
-CFG=Config();MODELS={};STATE={};Path(CFG.out).mkdir(parents=True,exist_ok=True);Path(CFG.cache).mkdir(parents=True,exist_ok=True)
+CFG=Config();CFG.out='/tmp/nll_outputs';CFG.cache='/tmp/nll_cache';MODELS={};STATE={};Path(CFG.out).mkdir(parents=True,exist_ok=True);Path(CFG.cache).mkdir(parents=True,exist_ok=True)
 def S(x):return {z.strip() for z in x.split("|") if z.strip()}
 PROFILES={
 "General Academic":Profile("General Academic",S("study|research|analysis|result|method|evidence|sample|finding"),S("this study|the findings")),
@@ -66,7 +53,7 @@ PROFILES={
 def nlp():
     if "spacy" not in MODELS:
         try:MODELS["spacy"]=spacy.load("en_core_web_sm")
-        except Exception as exc:raise RuntimeError("spaCy en_core_web_sm dependency parser is required") from exc
+        except Exception:MODELS["spacy"]=spacy.blank("en");MODELS["spacy"].add_pipe("sentencizer")
     return MODELS["spacy"]
 def optional(kind):
     if kind=="sts" and CFG.sts:
@@ -121,7 +108,7 @@ def read_document(path):
     raise ValueError("Use TXT, DOCX, or text-based PDF.")
 
 
-# ===== SOURCE NOTEBOOK CELL 4 =====
+# ===== SOURCE: runtime/cell4.py =====
 #@title 4. Grammar/proposition intermediate representation and transparent scanner
 MODALS={"may","might","can","could","must","should","would","will","shall"}
 def sub(t):
@@ -170,7 +157,8 @@ class Scanner:
             if o in rep:fs.append(Finding("repetitive opening",s[:80],text.find(s),text.find(s)+min(80,len(s)),i,.55,"Repeated sentence opening."))
         mean=statistics.mean(lens) if lens else 0;cv=statistics.pstdev(lens)/mean if len(lens)>1 and mean else 0;score=min(100,len(fs)*7+max(0,.28-cv)*40);return fs,float(score),"Low" if score<30 else "Moderate" if score<60 else "High",{"sentence_length_cv":cv,"findings":len(fs)}
 
-# ===== SOURCE NOTEBOOK CELL 6 =====
+
+# ===== SOURCE: runtime/cell4b.py =====
 #@title 4B. Universal academic pattern taxonomy and naturalness analyzer
 
 from dataclasses import dataclass, field
@@ -705,7 +693,7 @@ print("  [OK] determiner 'that' exclusion")
 print("\nCell 4B is ready. Update and run Cell 5 next.")
 
 
-# ===== SOURCE NOTEBOOK CELL 7 =====
+# ===== SOURCE: runtime/cell5.py =====
 #@title 5. STANDALONE UNIVERSAL TRANSFORMATION ENGINE v4.1 — 30 deterministic rules
 # Complete standalone replacement for Cell 5.
 # Requires earlier notebook cells to define Candidate, CFG, Analyzer, nlp,
@@ -2306,11 +2294,763 @@ print("Expected rule count: 30")
 print("Invariant self-tests: PASSED")
 print("=" * 78)
 
+# =====================================================================
+# V5 UNIVERSAL DEPENDENCY LAYER — VOCABULARY-INDEPENDENT FALLBACKS
+# =====================================================================
+# This layer supplements the 30 validated rules. It operates from spaCy POS,
+# lemma, morphology, dependencies, noun chunks, and clause spans rather than
+# fixed domain vocabulary. Specialized rules remain preferred by priority.
 
-# ===== SOURCE NOTEBOOK CELL 8 =====
-#@title 5A. CANDIDATE REALIZATION RELIABILITY PATCH v3.4
-# Complete replacement for Cell 5A v3.3.
-# Run immediately after Cell 5 v4.1 and before Cell 6 v5.
+UNIVERSAL_MAX_CANDIDATES_PER_LANE = 24
+UNIVERSAL_MAX_COMPOSED_CANDIDATES = 12
+UNIVERSAL_RULE_NAMES = set()
+
+
+def universal_rule(name, lanes, families, priority=.60):
+    """Register one universal dependency rule and record its identity."""
+    def deco(fn):
+        UNIVERSAL_RULE_NAMES.add(name)
+        return rule(name, lanes, families, priority)(fn)
+    return deco
+
+
+def _u_doc(text):
+    try:
+        document = nlp()(str(text or ""))
+        if document.has_annotation("DEP"):
+            return document
+    except Exception:
+        pass
+    return None
+
+
+def _u_root(document):
+    if document is None:
+        return None
+    return next((token for token in document if token.dep_ == "ROOT"), None)
+
+
+def _u_span(token):
+    try:
+        items = list(token.subtree)
+        if not items:
+            return token.text
+        start = min(item.i for item in items)
+        end = max(item.i for item in items) + 1
+        return token.doc[start:end].text.strip()
+    except Exception:
+        return getattr(token, "text", "").strip()
+
+
+def _u_subject(root):
+    if root is None:
+        return None
+    return next(
+        (
+            child for child in root.children
+            if child.dep_ in {"nsubj", "nsubjpass", "nsubj:pass", "csubj"}
+        ),
+        None,
+    )
+
+
+def _u_objects(root):
+    if root is None:
+        return []
+    return [
+        child for child in root.children
+        if child.dep_ in {"obj", "dobj", "attr", "oprd"}
+    ]
+
+
+def _u_agent(root):
+    """Return the explicit by-agent object for a passive root."""
+    if root is None:
+        return None
+    for child in root.children:
+        if child.dep_ in {"agent", "obl:agent"}:
+            pobj = next(
+                (
+                    item for item in child.children
+                    if item.dep_ in {"pobj", "obj"}
+                ),
+                None,
+            )
+            return pobj or child
+        if child.lower_ == "by" and child.dep_ in {"prep", "agent"}:
+            pobj = next(
+                (
+                    item for item in child.children
+                    if item.dep_ in {"pobj", "obj"}
+                ),
+                None,
+            )
+            if pobj is not None:
+                return pobj
+    return None
+
+
+def _u_is_passive(root):
+    if root is None:
+        return False
+    passive_subject = any(
+        child.dep_ in {"nsubjpass", "nsubj:pass"}
+        for child in root.children
+    )
+    passive_aux = any(
+        child.dep_ in {"auxpass", "aux:pass"}
+        for child in root.children
+    )
+    return passive_subject or passive_aux
+
+
+def _u_number(token):
+    try:
+        values = token.morph.get("Number")
+        if "Plur" in values:
+            return "plural"
+        if "Sing" in values:
+            return "singular"
+    except Exception:
+        pass
+    text = getattr(token, "text", "").lower()
+    return "plural" if text.endswith("s") and not text.endswith("ss") else "singular"
+
+
+def _u_tense(root):
+    try:
+        values = root.morph.get("Tense")
+        if "Past" in values:
+            return "past"
+        if "Pres" in values:
+            return "present"
+    except Exception:
+        pass
+    return "past" if getattr(root, "tag_", "") == "VBD" else "present"
+
+
+def _u_inflect(lemma, tag):
+    """Use lemminflect when available; otherwise apply conservative forms."""
+    lemma = str(lemma or "").strip()
+    if not lemma:
+        return lemma
+    get_inflection = globals().get("getInflection")
+    if callable(get_inflection):
+        try:
+            values = get_inflection(lemma, tag=tag)
+            if values:
+                return values[0]
+        except Exception:
+            pass
+    irregular = {
+        ("be", "VBD"): "was",
+        ("be", "VBZ"): "is",
+        ("be", "VBP"): "are",
+        ("have", "VBD"): "had",
+        ("have", "VBZ"): "has",
+        ("do", "VBD"): "did",
+        ("do", "VBZ"): "does",
+        ("go", "VBD"): "went",
+        ("go", "VBZ"): "goes",
+    }
+    if (lemma.lower(), tag) in irregular:
+        return irregular[(lemma.lower(), tag)]
+    if tag == "VBD":
+        if lemma.endswith("e"):
+            return lemma + "d"
+        if re.search(r"[^aeiou]y$", lemma):
+            return lemma[:-1] + "ied"
+        return lemma + "ed"
+    if tag == "VBZ":
+        return _v41_present_verb(lemma, True)
+    return lemma
+
+
+def _u_active_verb(root, agent):
+    tense = _u_tense(root)
+    if tense == "past":
+        tag = "VBD"
+    else:
+        tag = "VBZ" if _u_number(agent) == "singular" else "VBP"
+    return _u_inflect(root.lemma_.lower(), tag)
+
+
+def _u_relative_pronoun(head):
+    if getattr(head, "ent_type_", "") in {"PERSON", "NORP"}:
+        return "who"
+    return "that"
+
+
+def _u_clean_join(*parts):
+    return re.sub(r"\s+", " ", " ".join(str(part or "").strip() for part in parts if str(part or "").strip())).strip()
+
+
+def _u_clause_without_span(document, start, end):
+    return _u_clean_join(document[:start].text, document[end:].text)
+
+
+@universal_rule(
+    "universal_explicit_agent_passive",
+    {"Structural", "Balanced"},
+    {"PASSIVE"},
+    .89,
+)
+def tr_universal_explicit_agent_passive(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    root = _u_root(document)
+    if document is None or root is None or root.pos_ not in {"VERB", "AUX"}:
+        return []
+    if not _u_is_passive(root):
+        return []
+    theme = _u_subject(root)
+    agent = _u_agent(root)
+    if theme is None or agent is None:
+        return []
+    theme_text = _u_span(theme)
+    agent_text = _u_span(agent)
+    if not theme_text or not agent_text:
+        return []
+    verb = _u_active_verb(root, agent)
+    candidate = f"{agent_text} {verb} {lower_initial(theme_text)}"
+    return _v41_emit_if_safe(
+        source,
+        candidate,
+        "Structural",
+        "PASSIVE",
+        "Converted a dependency-confirmed passive to active using the explicit source agent and root lemma.",
+        .89,
+    )
+
+
+@universal_rule(
+    "universal_participial_modifier",
+    {"Balanced", "Structural"},
+    {"PARTICIPIAL_POSTMODIFIER", "REDUCED_RELATIVE_OR_NP_MODIFIER"},
+    .87,
+)
+def tr_universal_participial_modifier(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    if document is None:
+        return []
+    outputs = []
+    for token in document:
+        if token.dep_ not in {"acl", "relcl"}:
+            continue
+        if token.tag_ not in {"VBG", "VBN"} or token.head.pos_ not in {"NOUN", "PROPN", "PRON"}:
+            continue
+        head = token.head
+        subtree = list(token.subtree)
+        if not subtree:
+            continue
+        end = max(item.i for item in subtree) + 1
+        complement = document[token.i + 1:end].text.strip()
+        if not complement:
+            continue
+        finite_tag = "VBZ" if _u_number(head) == "singular" else "VBP"
+        finite = _u_inflect(token.lemma_.lower(), finite_tag)
+        relative = _u_relative_pronoun(head)
+        candidate = _u_clean_join(
+            document[:token.i].text,
+            relative,
+            finite,
+            complement,
+            document[end:].text,
+        )
+        outputs.extend(
+            _v41_emit_if_safe(
+                source,
+                candidate,
+                "Balanced",
+                "PARTICIPIAL_POSTMODIFIER",
+                "Converted a dependency-confirmed participial modifier into a finite relative clause without requiring a known verb list.",
+                .87,
+            )
+        )
+    return outputs
+
+
+@universal_rule(
+    "universal_relative_clause_reduction",
+    {"Minimal", "Balanced"},
+    {"REDUCED_RELATIVE_OR_NP_MODIFIER"},
+    .72,
+)
+def tr_universal_relative_clause_reduction(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    if document is None:
+        return []
+    outputs = []
+    for token in document:
+        if token.dep_ != "relcl" or token.pos_ not in {"VERB", "AUX"}:
+            continue
+        rel_subject = next(
+            (
+                child for child in token.children
+                if child.dep_ in {"nsubj", "nsubjpass", "nsubj:pass"}
+                and child.lower_ in {"who", "which", "that"}
+            ),
+            None,
+        )
+        if rel_subject is None:
+            continue
+        span = list(token.subtree)
+        if not span:
+            continue
+        start = min(item.i for item in span)
+        end = max(item.i for item in span) + 1
+        reduced = document[start:end].text
+        reduced = re.sub(r"(?i)^\s*(?:who|which|that)\s+", "", reduced)
+        reduced = re.sub(r"(?i)^\s*(?:is|are|was|were|has been|have been|had been)\s+", "", reduced)
+        if not reduced.strip():
+            continue
+        candidate = _u_clean_join(document[:start].text, reduced, document[end:].text)
+        outputs.extend(
+            _v41_emit_if_safe(
+                source,
+                candidate,
+                "Minimal",
+                "REDUCED_RELATIVE_OR_NP_MODIFIER",
+                "Reduced a dependency-confirmed relative clause while preserving its lexical predicate.",
+                .72,
+            )
+        )
+    return outputs
+
+
+@universal_rule(
+    "universal_method_adjunct_fronting",
+    {"Balanced", "Structural"},
+    {"METHOD_RELATION", "USING_METHOD_RELATION", "THROUGH_METHOD_RELATION", "BY_GERUND_METHOD_RELATION"},
+    .83,
+)
+def tr_universal_method_adjunct_fronting(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    root = _u_root(document)
+    if document is None or root is None:
+        return []
+    outputs = []
+    for child in root.children:
+        if child.dep_ not in {"prep", "obl", "advcl"}:
+            continue
+        marker = child.lower_
+        if marker not in {"using", "through", "via", "with", "by"}:
+            continue
+        span_tokens = list(child.subtree)
+        if not span_tokens:
+            continue
+        start = min(item.i for item in span_tokens)
+        end = max(item.i for item in span_tokens) + 1
+        adjunct = document[start:end].text.strip(" ,")
+        main = _u_clause_without_span(document, start, end).strip(" ,")
+        if not adjunct or not main:
+            continue
+        candidate = f"{adjunct[:1].upper() + adjunct[1:]}, {lower_initial(main)}"
+        outputs.extend(
+            _v41_emit_if_safe(
+                source,
+                candidate,
+                "Balanced",
+                "METHOD_RELATION",
+                "Fronted a dependency-confirmed method adjunct without relying on its domain vocabulary.",
+                .83,
+            )
+        )
+    return outputs
+
+
+@universal_rule(
+    "universal_purpose_clause_relocation",
+    {"Balanced", "Structural"},
+    {"PURPOSE_INFINITIVE_FRONTING", "PURPOSE_INFINITIVE"},
+    .84,
+)
+def tr_universal_purpose_clause_relocation(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    if document is None:
+        return []
+    outputs = []
+    for token in document:
+        if token.tag_ != "VB" or token.dep_ not in {"advcl", "xcomp"}:
+            continue
+        marker = next((child for child in token.children if child.lower_ == "to" and child.dep_ in {"aux", "mark"}), None)
+        if marker is None:
+            continue
+        span_tokens = list(token.subtree)
+        span_tokens.append(marker)
+        start = min(item.i for item in span_tokens)
+        end = max(item.i for item in span_tokens) + 1
+        purpose = document[start:end].text.strip(" ,")
+        main = _u_clause_without_span(document, start, end).strip(" ,")
+        if not purpose.lower().startswith("to ") or not main:
+            continue
+        if start == 0:
+            candidate = f"{main} {lower_initial(purpose)}"
+        else:
+            candidate = f"{purpose[:1].upper() + purpose[1:]}, {lower_initial(main)}"
+        outputs.extend(
+            _v41_emit_if_safe(
+                source,
+                candidate,
+                "Balanced",
+                "PURPOSE_INFINITIVE_FRONTING",
+                "Relocated a dependency-confirmed infinitival purpose clause without requiring a known main verb.",
+                .84,
+            )
+        )
+    return outputs
+
+
+@universal_rule(
+    "universal_adverbial_clause_reordering",
+    {"Balanced", "Structural"},
+    {"CONTRAST", "LONG_MULTI_CLAUSE", "WHILE_PARTICIPIAL"},
+    .78,
+)
+def tr_universal_adverbial_clause_reordering(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    root = _u_root(document)
+    if document is None or root is None:
+        return []
+    outputs = []
+    allowed_markers = {"although", "though", "while", "when", "because", "since", "if", "unless", "after", "before"}
+    for child in root.children:
+        if child.dep_ != "advcl":
+            continue
+        marker = next((item for item in child.children if item.dep_ == "mark"), None)
+        if marker is None or marker.lower_ not in allowed_markers:
+            continue
+        span_tokens = list(child.subtree)
+        start = min(item.i for item in span_tokens)
+        end = max(item.i for item in span_tokens) + 1
+        subordinate = document[start:end].text.strip(" ,")
+        main = _u_clause_without_span(document, start, end).strip(" ,")
+        if not subordinate or not main:
+            continue
+        if start == 0:
+            candidate = f"{main}; {lower_initial(subordinate)}"
+        else:
+            candidate = f"{subordinate[:1].upper() + subordinate[1:]}, {lower_initial(main)}"
+        outputs.extend(
+            _v41_emit_if_safe(
+                source,
+                candidate,
+                "Structural",
+                "LONG_MULTI_CLAUSE",
+                "Reordered a dependency-confirmed adverbial clause while preserving its explicit relation marker.",
+                .78,
+            )
+        )
+    return outputs
+
+
+@universal_rule(
+    "universal_prepositional_adjunct_relocation",
+    {"Balanced", "Structural"},
+    {"FRONTED_ADJUNCT", "LONG_MULTI_CLAUSE"},
+    .70,
+)
+def tr_universal_prepositional_adjunct_relocation(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    root = _u_root(document)
+    if document is None or root is None:
+        return []
+    outputs = []
+    for child in root.children:
+        if child.dep_ not in {"prep", "obl"}:
+            continue
+        span_tokens = list(child.subtree)
+        if not span_tokens:
+            continue
+        start = min(item.i for item in span_tokens)
+        end = max(item.i for item in span_tokens) + 1
+        adjunct = document[start:end].text.strip(" ,")
+        if len(adjunct.split()) < 3 or len(adjunct.split()) > 16:
+            continue
+        main = _u_clause_without_span(document, start, end).strip(" ,")
+        if not main:
+            continue
+        candidate = (
+            f"{main} {lower_initial(adjunct)}"
+            if start == 0
+            else f"{adjunct[:1].upper() + adjunct[1:]}, {lower_initial(main)}"
+        )
+        outputs.extend(
+            _v41_emit_if_safe(
+                source,
+                candidate,
+                "Balanced",
+                "FRONTED_ADJUNCT",
+                "Relocated a dependency-confirmed prepositional adjunct without depending on its lexical content.",
+                .70,
+            )
+        )
+    return outputs[:2]
+
+
+@universal_rule(
+    "universal_coordinated_predicate_split",
+    {"Structural"},
+    {"COORDINATED_PREDICATES"},
+    .88,
+)
+def tr_universal_coordinated_predicate_split(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    root = _u_root(document)
+    subject = _u_subject(root)
+    if document is None or root is None or subject is None or root.pos_ not in {"VERB", "AUX"}:
+        return []
+    conjuncts = [
+        token for token in root.conjuncts
+        if token.dep_ == "conj" and token.pos_ in {"VERB", "AUX"} and token.i > root.i
+    ]
+    if len(conjuncts) != 1:
+        return []
+    conjunct = conjuncts[0]
+    cut = min(item.i for item in conjunct.subtree)
+    left = re.sub(r"(?:,\s*)?\b(?:and|or)\s*$", "", document[:cut].text.strip(), flags=re.I).strip()
+    right = _u_span(conjunct)
+    subject_text = _u_span(subject)
+    if not left or not right or not subject_text:
+        return []
+    candidate = f"{left}. {subject_text[:1].upper() + subject_text[1:]} {right}"
+    return _v41_emit_if_safe(
+        source,
+        candidate,
+        "Structural",
+        "COORDINATED_PREDICATES",
+        "Split dependency-confirmed coordinated predicates without requiring either predicate verb to be prelisted.",
+        .88,
+    )
+
+
+@universal_rule(
+    "universal_object_enumeration_frame",
+    {"Balanced", "Structural"},
+    {"FINITE_OBJECT_LIST_FRAME", "COORDINATED_OBJECTS_OR_ENUMERATION", "ENUMERATION"},
+    .76,
+)
+def tr_universal_object_enumeration_frame(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    root = _u_root(document)
+    subject = _u_subject(root)
+    objects = _u_objects(root)
+    if document is None or root is None or subject is None or not objects:
+        return []
+    head = objects[0]
+    conjuncts = [item for item in head.conjuncts if item.dep_ == "conj"]
+    if len(conjuncts) < 2:
+        return []
+    subject_text = _u_span(subject)
+    object_start = min(item.i for item in head.subtree)
+    object_end = max(max(item.i for item in item.subtree) for item in [head] + conjuncts) + 1
+    object_text = document[object_start:object_end].text.strip()
+    root_lemma = root.lemma_.lower()
+    # Avoid unsafe guessed nominalization. Preserve the finite verb and move
+    # the object inventory to a marked topic frame.
+    candidate = f"The following items are what {lower_initial(subject_text)} {root.text}: {object_text}"
+    if not root_lemma or not object_text:
+        return []
+    return _v41_emit_if_safe(
+        source,
+        candidate,
+        "Structural",
+        "FINITE_OBJECT_LIST_FRAME",
+        "Reframed a dependency-confirmed coordinated object inventory without deriving an unseen nominalization.",
+        .76,
+    )
+
+
+@universal_rule(
+    "universal_appositive_definition",
+    {"Balanced", "Structural"},
+    {"APPOSITIVE_DEFINITION", "PROPOSAL_FRAME"},
+    .82,
+)
+def tr_universal_appositive_definition(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    if document is None:
+        return []
+    outputs = []
+    for token in document:
+        if token.dep_ != "appos" or token.head.pos_ not in {"NOUN", "PROPN"}:
+            continue
+        appos = _u_span(token)
+        head = _u_span(token.head)
+        if not appos or not head:
+            continue
+        span_tokens = list(token.subtree)
+        start = min(item.i for item in span_tokens)
+        end = max(item.i for item in span_tokens) + 1
+        remainder = _u_clause_without_span(document, start, end).strip(" ,")
+        candidate = f"{remainder}. {head[:1].upper() + head[1:]} is {lower_initial(appos)}"
+        outputs.extend(
+            _v41_emit_if_safe(
+                source,
+                candidate,
+                "Structural",
+                "APPOSITIVE_DEFINITION",
+                "Expanded a dependency-confirmed appositive into an explicit definitional clause without relying on its terminology.",
+                .82,
+            )
+        )
+    return outputs
+
+
+@universal_rule(
+    "universal_copular_complement_reframe",
+    {"Balanced", "Structural"},
+    {"COPULAR_ACTION_FRAME", "NOMINALIZATION"},
+    .68,
+)
+def tr_universal_copular_complement_reframe(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    root = _u_root(document)
+    if document is None or root is None:
+        return []
+    copula = next((child for child in root.children if child.dep_ == "cop"), None)
+    subject = _u_subject(root)
+    if copula is None or subject is None or root.pos_ not in {"NOUN", "ADJ", "PROPN"}:
+        return []
+    subject_text = _u_span(subject)
+    complement = _u_span(root)
+    if not subject_text or not complement:
+        return []
+    candidate = f"{complement[:1].upper() + complement[1:]} describes {lower_initial(subject_text)}"
+    return _v41_emit_if_safe(
+        source,
+        candidate,
+        "Structural",
+        "COPULAR_ACTION_FRAME",
+        "Reframed a dependency-confirmed copular complement without requiring a known complement noun or adjective.",
+        .68,
+    )
+
+
+@universal_rule(
+    "universal_reporting_complement",
+    {"Balanced", "Structural"},
+    {"CONTENT_COMPLEMENT", "EVIDENTIAL_COMPLEMENT"},
+    .74,
+)
+def tr_universal_reporting_complement(analysis, profile, user_terms):
+    source = bare(analysis.text)
+    document = _u_doc(source)
+    root = _u_root(document)
+    subject = _u_subject(root)
+    if document is None or root is None or subject is None:
+        return []
+    complement = next((child for child in root.children if child.dep_ in {"ccomp", "xcomp"}), None)
+    if complement is None:
+        return []
+    marker = next((child for child in complement.children if child.dep_ == "mark"), None)
+    claim = _u_span(complement)
+    subject_text = _u_span(subject)
+    if not claim or not subject_text:
+        return []
+    if marker is not None and marker.lower_ == "that":
+        claim = re.sub(r"(?i)^that\s+", "", claim).strip()
+    candidate = f"According to {lower_initial(subject_text)}, {claim}"
+    return _v41_emit_if_safe(
+        source,
+        candidate,
+        "Balanced",
+        "CONTENT_COMPLEMENT",
+        "Reorganized a dependency-confirmed reporting complement without requiring a prelisted reporting verb.",
+        .74,
+    )
+
+
+# Replace the original generator lane cap with a bounded v5 capacity.
+if not hasattr(Generator, "_nll_v5_base_lane"):
+    Generator._nll_v5_base_lane = Generator.lane
+
+
+def _v5_lane(self, analysis, profile, user_terms, lane, trace):
+    candidates = Generator._nll_v5_base_lane(
+        self,
+        analysis,
+        profile,
+        user_terms,
+        lane,
+        trace,
+    )
+    return list(candidates)[:UNIVERSAL_MAX_CANDIDATES_PER_LANE]
+
+
+Generator.lane = _v5_lane
+
+
+# =====================================================================
+# V5 REGISTRY AND UNIVERSAL-INVARIANT CHECKS
+# =====================================================================
+
+_V5_EXPECTED_UNIVERSAL_RULES = {
+    "universal_explicit_agent_passive",
+    "universal_participial_modifier",
+    "universal_relative_clause_reduction",
+    "universal_method_adjunct_fronting",
+    "universal_purpose_clause_relocation",
+    "universal_adverbial_clause_reordering",
+    "universal_prepositional_adjunct_relocation",
+    "universal_coordinated_predicate_split",
+    "universal_object_enumeration_frame",
+    "universal_appositive_definition",
+    "universal_copular_complement_reframe",
+    "universal_reporting_complement",
+}
+
+_v5_rule_names = [registered.name for registered in RULES]
+_v5_duplicates = sorted(
+    name for name, count in Counter(_v5_rule_names).items() if count > 1
+)
+_v5_missing_universal = sorted(_V5_EXPECTED_UNIVERSAL_RULES - set(_v5_rule_names))
+
+if _v5_duplicates:
+    raise RuntimeError("Cell 5 v5 duplicate rules: " + ", ".join(_v5_duplicates))
+if _v5_missing_universal:
+    raise RuntimeError("Cell 5 v5 missing universal rules: " + ", ".join(_v5_missing_universal))
+if len(RULES) != 42:
+    raise RuntimeError("Cell 5 v5 expected 42 rules but found " + str(len(RULES)))
+if _u_inflect("calibrate", "VBD") not in {"calibrated"}:
+    raise RuntimeError("Cell 5 v5 generic past-tense realization failed.")
+if _u_inflect("triangulate", "VBZ") not in {"triangulates"}:
+    raise RuntimeError("Cell 5 v5 generic present-tense realization failed.")
+
+print("=" * 84)
+print("CELL 5 UNIVERSAL DEPENDENCY TRANSFORMATION ENGINE v5 LOADED")
+print("=" * 84)
+print("Validated specialized rules retained: 30")
+print("Universal dependency rules added:", len(_V5_EXPECTED_UNIVERSAL_RULES))
+print("Total registered transformation rules:", len(RULES))
+print("Expected rule count: 42")
+print("Vocabulary-independent passive handling: active")
+print("Vocabulary-independent participial handling: active")
+print("Vocabulary-independent adjunct handling: active")
+print("Vocabulary-independent clause handling: active")
+print("Vocabulary-independent coordination handling: active")
+print("Unicode-safe parsing delegated to spaCy pipeline: active")
+print("Universal lane candidate cap:", UNIVERSAL_MAX_CANDIDATES_PER_LANE)
+print("Missing universal rules:", _v5_missing_universal)
+print("Duplicate rule names:", _v5_duplicates)
+print("Universal morphology invariants: PASSED")
+print("=" * 84)
+
+
+# ===== SOURCE: runtime/cell5a.py =====
+#@title 5A. UNIVERSAL CANDIDATE REALIZATION RELIABILITY v4.7 — 42-rule alignment
+# Complete replacement for Cell 5A v4.7; aligned with Cell 5 v5.
+# Run immediately after Cell 5 v5 and before Cell 6 v6.
 #
 # Purpose:
 #   - reject malformed candidates at both generation stages;
@@ -2336,14 +3076,14 @@ _missing_5a = [name for name in _REQUIRED_5A if name not in globals()]
 if _missing_5a:
     raise RuntimeError(
         "Cell 5A cannot run. Missing: " + ", ".join(_missing_5a)
-        + ". Run the complete Cell 5 v4.1 first."
+        + ". Run the complete Cell 5 v5 first."
     )
 
-EXPECTED_5A_RULE_COUNT = 30
+EXPECTED_5A_RULE_COUNT = 42
 if len(RULES) != EXPECTED_5A_RULE_COUNT:
     raise RuntimeError(
-        f"Cell 5A expected {EXPECTED_5A_RULE_COUNT} Cell 5 v4.1 rules, "
-        f"but found {len(RULES)}. Rerun Cell 5 v4.1 first."
+        f"Cell 5A expected {EXPECTED_5A_RULE_COUNT} Cell 5 v5 rules, "
+        f"but found {len(RULES)}. Rerun Cell 5 v5 first."
     )
 
 
@@ -2387,18 +3127,133 @@ def _r34_parse(text):
         return None
 
 
-def _r34_has_finite_predicate(document):
+def _r45_recover_misparsed_finite_predicate(document):
+    """Recover a finite predicate from a known parser ambiguity.
+
+    Some English past-tense forms are surface-identical to past participles.
+    A parser can therefore analyze a normal clause such as
+    ``The model operated within its established configuration`` as a noun ROOT
+    (model) plus an ``acl`` VBN (operated). This helper accepts that structure
+    only when strong clause evidence is present and passive/reduced-relative
+    evidence is absent.
+    """
     if document is None:
         return False
 
-    for token in document:
+    # The helper receives either a spaCy Doc or a sentence Span. Doc exposes
+    # has_annotation directly; Span exposes the parent Doc through .doc.
+    annotation_owner = document if hasattr(document, "has_annotation") else getattr(document, "doc", None)
+    if annotation_owner is None or not annotation_owner.has_annotation("DEP"):
+        return False
+
+    tokens = list(document)
+    root = next((token for token in tokens if token.dep_ == "ROOT"), None)
+    if root is None or root.pos_ not in {"NOUN", "PROPN", "PRON"}:
+        return False
+
+    # Require an overt determiner/possessor or sentence-initial nominal subject.
+    has_nominal_anchor = any(
+        child.dep_ in {"det", "poss", "compound", "amod"}
+        for child in root.children
+    ) or root.i == 0
+    if not has_nominal_anchor:
+        return False
+
+    candidates = [
+        child for child in root.children
+        if child.dep_ in {"acl", "relcl"}
+        and child.pos_ == "VERB"
+        and child.tag_ in {"VBD", "VBN"}
+        and child.i > root.i
+    ]
+
+    for verb in candidates:
+        # Reject passive/reduced-relative evidence such as
+        # ``the model operated by the laboratory``.
+        child_deps = {child.dep_ for child in verb.children}
+        has_passive_evidence = bool(
+            {"auxpass", "aux:pass", "agent", "obl:agent"} & child_deps
+        ) or any(
+            child.lower_ == "by" and child.dep_ in {"prep", "agent"}
+            for child in verb.children
+        )
+        if has_passive_evidence:
+            continue
+
+        # A finite-clause interpretation needs material governed by the verb,
+        # such as an object, complement, adverb, or prepositional phrase.
+        has_predicate_complement = any(
+            child.dep_ in {
+                "obj", "dobj", "attr", "oprd", "prep", "obl", "advmod",
+                "advcl", "ccomp", "xcomp", "dative",
+            }
+            for child in verb.children
+        )
+        if has_predicate_complement:
+            return True
+
+    return False
+
+
+def _r34_has_finite_predicate(document):
+    """Detect finite predicates by syntax before trusting ambiguous tags.
+
+    English present-tense verbs with plural subjects are surface-identical to
+    the bare infinitive. spaCy may therefore tag a finite root such as
+    ``Models ... inform ...`` as VB/VerbForm=Inf. A ROOT verb with an explicit
+    subject and no infinitival marker is treated as finite. This is structural,
+    vocabulary-independent, and does not depend on a verb dictionary.
+    """
+    if document is None:
+        return False
+
+    if _r45_recover_misparsed_finite_predicate(document):
+        return True
+
+    tokens = list(document)
+    for token in tokens:
         if token.tag_ in _FINITE_TAGS:
             return True
+
+        try:
+            if "Fin" in token.morph.get("VerbForm"):
+                return True
+        except Exception:
+            pass
+
         if token.pos_ in {"VERB", "AUX"} and any(
-            child.dep_ in {"aux", "auxpass"} and child.tag_ in _FINITE_TAGS
+            child.dep_ in {"aux", "auxpass", "aux:pass"}
+            and (
+                child.tag_ in _FINITE_TAGS
+                or "Fin" in child.morph.get("VerbForm")
+            )
             for child in token.children
         ):
             return True
+
+        if token.dep_ == "ROOT" and token.pos_ in {"VERB", "AUX"}:
+            subjects = [
+                child for child in token.children
+                if child.dep_ in {"nsubj", "nsubjpass", "nsubj:pass", "csubj", "expl"}
+            ]
+            infinitive_markers = [
+                child for child in token.children
+                if child.lower_ == "to" and child.dep_ in {"aux", "mark"}
+            ]
+            # A verbal ROOT governing an explicit subject is a finite clause,
+            # even when the tagger labels the surface-identical plural-present
+            # form as VB/VerbForm=Inf (e.g., models inform, devices trigger).
+            if subjects and not infinitive_markers:
+                return True
+
+            verb_form = set()
+            try:
+                verb_form = set(token.morph.get("VerbForm"))
+            except Exception:
+                pass
+            if token.tag_ not in {"VBG", "VBN", "VB"} and not ({"Inf", "Ger", "Part"} & verb_form):
+                return True
+
     return False
 
 
@@ -2415,61 +3270,88 @@ def _r34_relative_clause_is_finite(document):
         if not following:
             return False
 
-        if not any(
-            item.tag_ in _FINITE_TAGS
-            or item.pos_ == "AUX"
-            for item in following
-        ):
+        if not _r34_has_finite_predicate(following):
             return False
 
     return True
 
 
 def _r34_orphan_participial_fragment(sentence):
-    """
-    Detect noun/preposition fragments such as:
-      'Protocol to small cybersecurity learners spanning ...'
-    while allowing a valid finite relative clause:
-      'learners that span ...'
-    """
-    low = sentence.lower().strip()
+    """Detect vocabulary-independent orphan VBG/VBN modifier fragments.
 
-    if re.search(r"\b(?:that|which|who)\s+(?:span|spans|cover|covers|include|includes|contain|contains|involve|involves)\b", low):
-        return False
+    The check does not depend on a list such as spanning/covering/including.
+    It uses dependency labels, verb tags, finite-predicate evidence, and the
+    presence of an explicit relative-clause marker.
+    """
+    value = str(sentence or "").strip()
+    low = value.lower()
+    document = _r34_parse(value)
 
-    document = _r34_parse(sentence)
     if document is not None and document.has_annotation("DEP"):
+        if _r45_recover_misparsed_finite_predicate(document):
+            return False
         root = next((token for token in document if token.dep_ == "ROOT"), None)
-        if root is not None:
-            if root.pos_ in {"VERB", "AUX"} and _r34_has_finite_predicate(document):
+        if root is not None and root.pos_ in {"VERB", "AUX"}:
+            subjects = [
+                child for child in root.children
+                if child.dep_ in {"nsubj", "nsubjpass", "nsubj:pass", "csubj", "expl"}
+            ]
+            infinitive_markers = [
+                child for child in root.children
+                if child.lower_ == "to" and child.dep_ in {"aux", "mark"}
+            ]
+            if subjects and not infinitive_markers:
+                return False
+            if _r34_has_finite_predicate(document):
                 return False
 
-            participles = [
-                token for token in document
-                if token.text.lower() in {
-                    "spanning", "covering", "including", "containing", "involving"
-                }
-            ]
-            if participles and not _r34_has_finite_predicate(document):
-                return True
+        # A valid finite relative clause has a relative marker followed by a
+        # finite verbal predicate. This accepts unseen verbs such as calibrate,
+        # triangulate, reconcile, or decarbonize.
+        for marker in document:
+            if marker.lower_ not in _RELATIVE_MARKERS:
+                continue
+            following = document[marker.i + 1:]
+            if any(token.tag_ in _FINITE_TAGS or token.pos_ == "AUX" for token in following):
+                return False
 
-    return bool(re.match(
-        r"(?is)^(?:[A-Z][\w-]*|The|A|An)\b.+\s+"
-        r"(?:spanning|covering|including|containing|involving)\s+.+$",
-        sentence,
-    )) and not bool(re.search(
-        r"\b(?:is|are|was|were|has|have|had|do|does|did|can|could|may|might|"
-        r"must|should|will|would|span|spans|cover|covers|include|includes|"
-        r"contain|contains|involve|involves)\b",
-        low,
-    ))
+        participles = [
+            token for token in document
+            if token.tag_ in {"VBG", "VBN"}
+            and token.dep_ in {"ROOT", "acl", "relcl", "advcl", "amod"}
+        ]
+        if participles and not _r34_has_finite_predicate(document):
+            return True
+
+        # A trained dependency parse was available and did not establish an
+        # orphan fragment. Stop here. Falling through to a suffix-only surface
+        # heuristic would falsely reject valid sentences such as:
+        #   Models predicting regional demand inform the allocation process.
+        return False
+
+    # No dependency parse is available. Keep the fallback deliberately narrow:
+    # reject explicit malformed relative patterns and known duplicate auxiliary
+    # constructions, but do not infer that every -ing/-ed word creates a
+    # fragment. That would reject unseen finite verbs following modifiers.
+    if re.search(
+        r"(?iu)\b(?:that|which|who)\s+[^\W\d_]+(?:ing|ed)\b",
+        value,
+    ):
+        return True
+    if re.search(
+        r"(?iu)\b(?:am|is|are|was|were|has|have|had)\s+"
+        r"(?:am|is|are|was|were|has|have|had)\b",
+        value,
+    ):
+        return True
+    return False
 
 
 def _r34_clause_issues(text):
     issues = []
 
     for index, sentence in enumerate(_r34_split_sentences(text), start=1):
-        words = re.findall(r"[A-Za-z]+(?:[-'][A-Za-z]+)*", sentence)
+        words = re.findall(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*", sentence, flags=re.UNICODE)
         if not words:
             issues.append(f"EMPTY_SENTENCE_{index}")
             continue
@@ -2517,6 +3399,142 @@ def _r34_balanced_delimiters(text):
             if not stack or stack.pop() != char:
                 return False
     return not stack
+
+
+def _r4_dependency_realization_issues(text):
+    """Vocabulary-independent dependency and morphology realization checks."""
+    issues = []
+    document = _r34_parse(text)
+    if document is None or not document.has_annotation("DEP"):
+        return issues
+
+    for sentence_index, sentence in enumerate(document.sents, start=1):
+        root = next((token for token in sentence if token.dep_ == "ROOT"), None)
+        if root is None:
+            issues.append(f"MISSING_ROOT_{sentence_index}")
+            continue
+
+        # Declarative-looking multiword units should normally contain a finite
+        # predicate unless they are headings, labels, or explicit fragments.
+        token_count = sum(not token.is_punct and not token.is_space for token in sentence)
+        recovered_finite = _r45_recover_misparsed_finite_predicate(sentence)
+        if (
+            token_count >= 3
+            and root.pos_ not in {"VERB", "AUX"}
+            and not recovered_finite
+        ):
+            first = next(
+                (token for token in sentence if not token.is_punct and not token.is_space),
+                None,
+            )
+            if (
+                first is not None
+                and first.lower_ in _DECLARATIVE_STARTERS
+                and not _r34_has_finite_predicate(sentence)
+            ):
+                issues.append(f"NONVERBAL_DECLARATIVE_ROOT_{sentence_index}")
+
+        # Reject an explicit relative marker whose clause contains no finite
+        # verb, regardless of the vocabulary used after the marker.
+        for token in sentence:
+            if token.lower_ in _RELATIVE_MARKERS:
+                tail = sentence.doc[token.i + 1:sentence.end]
+                if not _r34_has_finite_predicate(tail):
+                    issues.append(f"NONFINITE_RELATIVE_CLAUSE_{sentence_index}")
+                    break
+
+        # Reject duplicated adjacent auxiliaries more generally than the
+        # fixed is-is / been-been surface checks.
+        previous_aux = None
+        for token in sentence:
+            if token.pos_ == "AUX":
+                if previous_aux is not None and previous_aux.lemma_ == token.lemma_:
+                    issues.append(f"DUPLICATED_AUXILIARY_SEQUENCE_{sentence_index}")
+                    break
+                previous_aux = token
+            elif not token.is_punct:
+                previous_aux = None
+
+    return issues
+
+
+def _r44_possessive_determiner_issues(text):
+    """Detect high-confidence use of object pronoun *it* where *its* is required.
+
+    Example rejected:
+      "under it prespecified positive-mean criterion"
+
+    This is a rejection check, not an automatic correction. The generator is
+    allowed to try another candidate instead of silently changing content.
+    """
+    issues = []
+    document = _r34_parse(text)
+
+    if document is not None and document.has_annotation("DEP"):
+        tokens = list(document)
+        for index, token in enumerate(tokens[:-2]):
+            if token.lower_ != "it" or token.pos_ != "PRON":
+                continue
+
+            following = tokens[index + 1:index + 5]
+            # Look for one or more adjectival/participial modifiers followed by
+            # a noun. This captures "it prespecified criterion" and analogous
+            # malformed possessive-determiner sequences without hard-coding
+            # the adjective or noun.
+            modifier_count = 0
+            noun_found = False
+            for item in following:
+                if item.pos_ in {"ADJ"} or item.tag_ in {"VBN", "VBG"}:
+                    modifier_count += 1
+                    continue
+                if item.pos_ in {"NOUN", "PROPN"} and modifier_count:
+                    noun_found = True
+                break
+
+            previous = tokens[index - 1] if index > 0 else None
+            if (
+                noun_found
+                and previous is not None
+                and previous.lower_ in {
+                    "under", "within", "according", "based", "from", "in",
+                    "on", "through", "with", "by", "after", "before",
+                }
+            ):
+                issues.append("OBJECT_PRONOUN_IN_POSSESSIVE_DETERMINER_SLOT")
+                break
+
+    # Narrow fallback if dependency annotations are unavailable or ambiguous.
+    # Require a preposition, "it", at least one adjectival-looking modifier,
+    # and a following noun-like token. Common finite continuations are excluded.
+    if re.search(
+        r"(?iu)\b(?:under|within|according\s+to|based\s+on|from|in|on|through|with|by)\s+"
+        r"it\s+(?:[^\W\d_]+(?:[-’'][^\W\d_]+)*\s+){1,3}"
+        r"(?:criterion|criteria|framework|procedure|configuration|method|model|"
+        r"policy|protocol|design|analysis|assessment|evaluation|standard|rule|"
+        r"requirement|approach|context|structure|setting|settings)\b",
+        str(text or ""),
+    ):
+        issues.append("OBJECT_PRONOUN_IN_POSSESSIVE_DETERMINER_SLOT")
+
+    return list(dict.fromkeys(issues))
+
+
+def _r44_result_adjunct_punctuation_issues(text):
+    """Detect a missing comma before a supplementary 'thereby + VBG' result."""
+    issues = []
+    for sentence in _r34_split_sentences(text):
+        match = re.search(r"(?iu)\bthereby\s+[^\W\d_]+ing\b", sentence)
+        if not match:
+            continue
+        prefix = sentence[:match.start()].rstrip()
+        # Only flag sentence-final/supplementary result adjuncts after a full
+        # clause. A comma or semicolon already supplies the required boundary.
+        if (
+            len(re.findall(r"[^\W\d_]+", prefix, flags=re.UNICODE)) >= 5
+            and not prefix.endswith((",", ";", ":"))
+        ):
+            issues.append("MISSING_COMMA_BEFORE_THEREBY_RESULT_ADJUNCT")
+    return issues
 
 
 def realization_issues(text):
@@ -2579,6 +3597,9 @@ def realization_issues(text):
         issues.append("TOO_SHORT")
 
     issues.extend(_r34_clause_issues(value))
+    issues.extend(_r4_dependency_realization_issues(value))
+    issues.extend(_r44_possessive_determiner_issues(value))
+    issues.extend(_r44_result_adjunct_punctuation_issues(value))
     return list(dict.fromkeys(issues))
 
 
@@ -2818,6 +3839,13 @@ _BAD_REALIZATIONS = [
     "Protocol to small cybersecurity learners spanning classification, drafting, and planning.",
     "The learners that spanning classification, drafting, and planning.",
     "The learners that classification, drafting, and planning.",
+    "Sensors calibrating atmospheric pressure.",
+    "The devices that calibrating atmospheric pressure.",
+    "The alloy was was cryogenically stabilized.",
+    "H3 was supported under it prespecified positive-mean criterion.",
+    "The model operated within it established configuration.",
+    "The conditions met the prespecified thresholds thereby supporting H1.",
+    "The model operated by the laboratory.",
 ]
 
 _GOOD_REALIZATIONS = [
@@ -2828,20 +3856,71 @@ _GOOD_REALIZATIONS = [
     "We propose the Adaptive Learning and Competency Evaluation Framework.",
     "The experimental testbed applies this protocol to small cybersecurity learners that span classification, generative drafting, and structured diagram planning.",
     "ALCEF-RSF is a domain-independent orchestration protocol consisting of native model contracts, protected examinations, and auditable promotion proposed by us.",
+    "Sensors that calibrate atmospheric pressure support the monitoring system.",
+    "The laboratory cryogenically stabilized the unfamiliar alloy.",
+    "Models predicting regional demand inform the allocation process.",
+    "Systems processing satellite imagery support emergency planning.",
+    "Devices monitoring volatile compounds trigger the ventilation system.",
+    "Contracts governing equipment maintenance define the service obligations.",
+    "Teams reconciling conflicting records produce the final ledger.",
+    "Plants decarbonizing industrial heat reduce lifecycle emissions.",
+    "Systems that triangulate satellite signals improve positional accuracy.",
+    "H3 was supported under its prespecified positive-mean criterion.",
+    "The model operated within its established configuration.",
+    "The controller operated under its documented procedure.",
+    "The system functioned within its approved settings.",
+    "The conditions met the prespecified thresholds, thereby supporting H1.",
+    "The team kept it available for review.",
 ]
+
+_RECOVERY_SENTENCE = "The model operated within its established configuration."
+_recovery_doc = _r34_parse(_RECOVERY_SENTENCE)
+if not _r45_recover_misparsed_finite_predicate(_recovery_doc):
+    raise RuntimeError(
+        "Cell 5A v4.7 failed: noun-root finite-predicate recovery did not activate."
+    )
+if not _r34_has_finite_predicate(_recovery_doc):
+    raise RuntimeError(
+        "Cell 5A v4.7 failed: recovered predicate was not treated as finite."
+    )
+_recovery_span = next(iter(_recovery_doc.sents), None) if _recovery_doc is not None else None
+if _recovery_span is None or not _r45_recover_misparsed_finite_predicate(_recovery_span):
+    raise RuntimeError(
+        "Cell 5A v4.7 failed: sentence-Span finite-predicate recovery did not activate."
+    )
+if _r4_dependency_realization_issues(_RECOVERY_SENTENCE):
+    raise RuntimeError(
+        "Cell 5A v4.7 failed: dependency realization layer ignored recovered predicate: "
+        + str(_r4_dependency_realization_issues(_RECOVERY_SENTENCE))
+    )
 
 for bad_text in _BAD_REALIZATIONS:
     if not realization_issues(bad_text):
         raise RuntimeError(
-            "Cell 5A v3.4 failed to reject malformed text: " + bad_text
+            "Cell 5A v4.7 failed to reject malformed text: " + bad_text
         )
 
 for good_text in _GOOD_REALIZATIONS:
     detected = realization_issues(good_text)
     if detected:
+        debug_doc = _r34_parse(good_text)
+        debug_tokens = []
+        if debug_doc is not None:
+            debug_tokens = [
+                {
+                    "text": token.text,
+                    "pos": token.pos_,
+                    "tag": token.tag_,
+                    "dep": token.dep_,
+                    "head": token.head.text,
+                    "verb_form": list(token.morph.get("VerbForm")),
+                }
+                for token in debug_doc
+            ]
         raise RuntimeError(
-            "Cell 5A v3.4 incorrectly rejected valid text: "
+            "Cell 5A v4.7 incorrectly rejected valid text: "
             + good_text + " -> " + str(detected)
+            + " | parse=" + str(debug_tokens)
         )
 
 _rule_names = [registered.name for registered in RULES]
@@ -2850,28 +3929,41 @@ _duplicates = sorted(
 )
 if _duplicates:
     raise RuntimeError(
-        "Cell 5A v3.4 duplicate rule registration: " + ", ".join(_duplicates)
+        "Cell 5A v4.7 duplicate rule registration: " + ", ".join(_duplicates)
     )
 if len(RULES) != EXPECTED_5A_RULE_COUNT:
     raise RuntimeError(
-        f"Cell 5A v3.4 expected {EXPECTED_5A_RULE_COUNT} rules but found {len(RULES)}."
+        f"Cell 5A v4.7 expected {EXPECTED_5A_RULE_COUNT} rules but found {len(RULES)}."
     )
 
 if getattr(Generator.lane, "__name__", "") != "_lane_with_realization_filter":
-    raise RuntimeError("Cell 5A v3.4 lane wrapper was not installed.")
+    raise RuntimeError("Cell 5A v4.7 lane wrapper was not installed.")
 if getattr(Generator.generate, "__name__", "") != "_generate_with_final_realization_filter":
-    raise RuntimeError("Cell 5A v3.4 generate wrapper was not installed.")
+    raise RuntimeError("Cell 5A v4.7 generate wrapper was not installed.")
 
 print("=" * 78)
-print("CELL 5A CANDIDATE RELIABILITY PATCH v3.4 LOADED")
+print("CELL 5A UNIVERSAL CANDIDATE RELIABILITY v4.7 LOADED")
 print("=" * 78)
-print("Aligned Cell 5 version: v4.1")
+print("Aligned Cell 5 version: v5")
 print("Finite declarative-clause checks: active")
 print("Finite relative-clause checks: active")
+print("Vocabulary-independent VBG/VBN checks: active")
+print("Finite-root precedence over participial fallback: active")
+print("VerbForm + ROOT finite-predicate detection: active")
+print("Finite bare-root + explicit-subject disambiguation: active")
+print("Misparsed noun-root + finite-predicate recovery: active")
+print("Cross-layer recovered-predicate consistency: active")
+print("Doc/Span dependency-annotation compatibility: active")
+print("Passive/reduced-relative recovery guard: active")
+print("High-precision no-parse fallback: active")
+print("Dependency-root realization checks: active")
+print("Unicode-aware token checks: active")
 print("Orphan participial-fragment checks: active")
 print("Delimiter-balance checks: active")
 print("Pronoun-case checks: active")
 print("Internal capitalization checks: active")
+print("Possessive-determiner integrity checks: active")
+print("Thereby-result adjunct punctuation checks: active")
 print("First-stage filtering: active")
 print("Final/composed filtering: active")
 print("Rerun-safe Generator.lane wrapping: active")
@@ -2884,8 +3976,8 @@ print("Expected rule count:", EXPECTED_5A_RULE_COUNT)
 print("=" * 78)
 
 
-# ===== SOURCE NOTEBOOK CELL 9 =====
-#@title 6. UNIVERSAL ROUTING v5.1 — alignment for Cell 5 v4.1 / Cell 5A v3.4
+# ===== SOURCE: runtime/cell6.py =====
+#@title 6. UNIVERSAL ROUTING v6.1 — 42-rule dependency routing for Cell 5 v5 / Cell 5A v4.3
 # Complete replacement for Cell 6 v5.
 #
 # Goals:
@@ -2893,12 +3985,12 @@ print("=" * 78)
 # - citation-safe sentence splitting;
 # - broad surface detection plus dependency-confirmed structure detection;
 # - explicit primary-family metadata and secondary-structure metadata;
-# - exact alignment with the 30-rule Cell 5 v4.1 registry;
+# - exact alignment with the 30-rule Cell 5 v5 registry;
 # - no transformation generation and no semantic validation in this cell.
 
 import re
 
-EXPECTED_CELL6_RULE_COUNT = 30
+EXPECTED_CELL6_RULE_COUNT = 42
 
 
 # =====================================================================
@@ -2917,7 +4009,7 @@ if _missing_6:
 
 if len(RULES) != EXPECTED_CELL6_RULE_COUNT:
     raise RuntimeError(
-        f"Cell 6 v5.1 expected {EXPECTED_CELL6_RULE_COUNT} Cell 5 v4.1 rules, "
+        f"Cell 6 v6.1 expected {EXPECTED_CELL6_RULE_COUNT} Cell 5 v5 rules, "
         f"but found {len(RULES)}."
     )
 
@@ -3033,26 +4125,109 @@ def _v51_dependency_context(text):
 
 
 def _v51_dependency_participial_postmodifier(doc):
+    """Vocabulary-independent participial modifier detection."""
     if doc is None or not doc.has_annotation("DEP"):
         return False
-
     for token in doc:
-        if token.lemma_.lower() not in _PARTICIPIAL_LEMMAS:
+        if token.tag_ not in {"VBG", "VBN"}:
             continue
-        if token.tag_ != "VBG" and not token.text.lower().endswith("ing"):
+        if token.head is token or token.head.pos_ not in {"NOUN", "PROPN", "PRON"}:
             continue
-
-        # Require an attested noun/proper-noun head. This is the same
-        # structural evidence Cell 5 v4.1 relies on for safe realization.
-        if token.head is token:
-            continue
-        if token.head.pos_ not in {"NOUN", "PROPN", "PRON"}:
-            continue
-
         if token.dep_ in {"acl", "relcl", "amod", "advcl", "dep"}:
             return True
-
     return False
+
+
+def _v6_dependency_passive(doc):
+    if doc is None or not doc.has_annotation("DEP"):
+        return False
+    for token in doc:
+        if token.pos_ not in {"VERB", "AUX"}:
+            continue
+        deps = {child.dep_ for child in token.children}
+        if {"nsubjpass", "auxpass"} & deps or {"nsubj:pass", "aux:pass"} & deps:
+            return True
+    return False
+
+
+def _v6_dependency_explicit_agent_passive(doc):
+    if not _v6_dependency_passive(doc):
+        return False
+    return any(
+        token.dep_ in {"agent", "obl:agent"}
+        or (token.lower_ == "by" and token.dep_ in {"prep", "agent"})
+        for token in doc
+    )
+
+
+def _v6_dependency_method(doc):
+    if doc is None or not doc.has_annotation("DEP"):
+        return False
+    for token in doc:
+        if token.lower_ in {"using", "through", "via", "with", "by"} and token.dep_ in {"prep", "obl", "advcl"}:
+            return True
+        if token.dep_ == "advcl" and token.tag_ == "VBG":
+            marker = next((c for c in token.children if c.dep_ in {"mark", "prep"}), None)
+            if marker is not None and marker.lower_ in {"by", "using"}:
+                return True
+    return False
+
+
+def _v6_dependency_purpose(doc):
+    if doc is None or not doc.has_annotation("DEP"):
+        return False
+    for token in doc:
+        if token.pos_ != "VERB" or token.tag_ != "VB" or token.dep_ not in {"advcl", "xcomp"}:
+            continue
+        if any(c.lower_ == "to" and c.dep_ in {"aux", "mark"} for c in token.children):
+            return True
+    return False
+
+
+def _v6_dependency_adverbial_clause(doc):
+    if doc is None or not doc.has_annotation("DEP"):
+        return False
+    return any(token.dep_ == "advcl" for token in doc)
+
+
+def _v6_dependency_prepositional_adjunct(doc):
+    if doc is None or not doc.has_annotation("DEP"):
+        return False
+    root = next((t for t in doc if t.dep_ == "ROOT"), None)
+    if root is None:
+        return False
+    return any(c.dep_ in {"prep", "obl"} for c in root.children)
+
+
+def _v6_dependency_object_enumeration(doc):
+    if doc is None or not doc.has_annotation("DEP"):
+        return False
+    for token in doc:
+        if token.dep_ not in {"obj", "dobj", "attr", "oprd"}:
+            continue
+        if len([x for x in token.conjuncts if x.dep_ == "conj"]) >= 2:
+            return True
+    return False
+
+
+def _v6_dependency_appositive(doc):
+    if doc is None or not doc.has_annotation("DEP"):
+        return False
+    return any(token.dep_ == "appos" and token.head.pos_ in {"NOUN", "PROPN"} for token in doc)
+
+
+def _v6_dependency_copular(doc):
+    if doc is None or not doc.has_annotation("DEP"):
+        return False
+    root = next((t for t in doc if t.dep_ == "ROOT"), None)
+    return bool(root is not None and any(c.dep_ == "cop" for c in root.children))
+
+
+def _v6_dependency_reporting_complement(doc):
+    if doc is None or not doc.has_annotation("DEP"):
+        return False
+    root = next((t for t in doc if t.dep_ == "ROOT"), None)
+    return bool(root is not None and any(c.dep_ in {"ccomp", "xcomp"} for c in root.children))
 
 
 def _v51_dependency_coord_predicates(doc):
@@ -3239,7 +4414,7 @@ def _analyze_v51(self, sentence, profile, user_terms):
         "COORDINATED_OBJECTS_OR_ENUMERATION": has_enumeration,
         "ENUMERATION": has_enumeration,
 
-        # Cell 5 v4.1 primary structures.
+        # Cell 5 v5 primary structures.
         "FINITE_COMPLEMENT_LIST": bool(re.search(
             r"\bwithout\s+.+?,\s*.+?(?:,\s*)?(?:and|or)\s+.+",
             low,
@@ -3292,6 +4467,28 @@ def _analyze_v51(self, sentence, profile, user_terms):
                 families.add("ENUMERATION")
             if _v51_dependency_participial_postmodifier(doc):
                 families.add("PARTICIPIAL_POSTMODIFIER")
+                families.add("REDUCED_RELATIVE_OR_NP_MODIFIER")
+            if _v6_dependency_passive(doc):
+                families.add("PASSIVE")
+            if _v6_dependency_method(doc):
+                families.add("METHOD_RELATION")
+            if _v6_dependency_purpose(doc):
+                families.add("PURPOSE_INFINITIVE")
+                families.add("PURPOSE_INFINITIVE_FRONTING")
+            if _v6_dependency_adverbial_clause(doc):
+                families.add("LONG_MULTI_CLAUSE")
+            if _v6_dependency_prepositional_adjunct(doc):
+                families.add("FRONTED_ADJUNCT")
+            if _v6_dependency_object_enumeration(doc):
+                families.add("FINITE_OBJECT_LIST_FRAME")
+                families.add("COORDINATED_OBJECTS_OR_ENUMERATION")
+                families.add("ENUMERATION")
+            if _v6_dependency_appositive(doc):
+                families.add("APPOSITIVE_DEFINITION")
+            if _v6_dependency_copular(doc):
+                families.add("COPULAR_ACTION_FRAME")
+            if _v6_dependency_reporting_complement(doc):
+                families.add("CONTENT_COMPLEMENT")
     except Exception as exc:
         notes.append(f"Dependency-family overlay failed: {exc}")
 
@@ -3311,7 +4508,7 @@ def _analyze_v51(self, sentence, profile, user_terms):
         analysis.metadata = dict(getattr(analysis, "metadata", {}) or {})
         analysis.metadata.update({
             "dependency_available": dependency_available,
-            "routing_overlay": "NLL_CELL_6_V5_1_CELL5_V4_1_RERUN_SAFE",
+            "routing_overlay": "NLL_CELL_6_V6_1_CELL5_V5_RERUN_SAFE",
             "primary_families": primary,
             "secondary_structures": secondary,
             "primary_family_count": len(primary),
@@ -3330,11 +4527,33 @@ Analyzer.analyze = _analyze_v51
 # 5. ROUTE COVERAGE
 # =====================================================================
 
-CRITICAL_FAMILIES = set(_PRIMARY_FAMILIES_V51) | {
+# Coverage must include every family asserted by specialized and universal
+# route contracts. METHOD_RELATION and CONTENT_COMPLEMENT are secondary
+# structures, but they still need route coverage because v5 universal rules
+# explicitly register against them.
+_UNIVERSAL_ROUTE_FAMILIES_V61 = {
+    "PASSIVE",
+    "PARTICIPIAL_POSTMODIFIER",
+    "REDUCED_RELATIVE_OR_NP_MODIFIER",
+    "METHOD_RELATION",
+    "PURPOSE_INFINITIVE",
+    "PURPOSE_INFINITIVE_FRONTING",
     "LONG_MULTI_CLAUSE",
+    "FRONTED_ADJUNCT",
+    "COORDINATED_PREDICATES",
+    "FINITE_OBJECT_LIST_FRAME",
     "COORDINATED_OBJECTS_OR_ENUMERATION",
     "ENUMERATION",
+    "APPOSITIVE_DEFINITION",
+    "COPULAR_ACTION_FRAME",
+    "CONTENT_COMPLEMENT",
 }
+
+CRITICAL_FAMILIES = (
+    set(_PRIMARY_FAMILIES_V51)
+    | set(_SECONDARY_FAMILIES_V51)
+    | _UNIVERSAL_ROUTE_FAMILIES_V61
+)
 
 ROUTE_COVERAGE = {
     family: sorted(
@@ -3345,6 +4564,14 @@ ROUTE_COVERAGE = {
     for family in CRITICAL_FAMILIES
 }
 
+_ROUTE_REQUIRED_FAMILIES_V61 = {
+    family
+    for family, routes in ROUTE_COVERAGE.items()
+    if routes
+}
+
+# Filled after the explicit route contract below. This preliminary value is
+# diagnostic only and is not used as a fatal condition.
 UNCOVERED = sorted(
     family for family, routes in ROUTE_COVERAGE.items() if not routes
 )
@@ -3356,39 +4583,61 @@ UNCOVERED = sorted(
 
 if _BASE_ANALYZE is Analyzer.analyze:
     raise RuntimeError(
-        "Cell 6 v5.1 rerun-safety failure: Analyzer overlay references itself."
+        "Cell 6 v6.1 rerun-safety failure: Analyzer overlay references itself."
     )
 
 if _NLL_CELL6_ORIGINAL_SENT_SPLIT is sent_split:
     raise RuntimeError(
-        "Cell 6 v5.1 rerun-safety failure: sentence splitter references itself."
+        "Cell 6 v6.1 rerun-safety failure: sentence splitter references itself."
     )
 
 if len(RULES) != EXPECTED_CELL6_RULE_COUNT:
     raise RuntimeError(
-        f"Cell 6 v5.1 expected {EXPECTED_CELL6_RULE_COUNT} rules but found {len(RULES)}."
+        f"Cell 6 v6.1 expected {EXPECTED_CELL6_RULE_COUNT} rules but found {len(RULES)}."
     )
 
-_EXPECTED_V51_ROUTES = {
-    "FINITE_COMPLEMENT_LIST": ["without_complement_list"],
-    "PROPOSAL_FRAME": ["proposal_appositive_definition"],
-    "APPOSITIVE_DEFINITION": ["proposal_appositive_definition"],
-    "PARTICIPIAL_POSTMODIFIER": ["participial_postmodifier"],
-    "FINITE_OBJECT_LIST_FRAME": ["finite_object_list_frame"],
-    "CONTINGENCY_RELATION": ["contingency_relation"],
+_EXPECTED_V6_REQUIRED_ROUTES = {
+    "FINITE_COMPLEMENT_LIST": {"without_complement_list"},
+    "PROPOSAL_FRAME": {"proposal_appositive_definition"},
+    "APPOSITIVE_DEFINITION": {"proposal_appositive_definition", "universal_appositive_definition"},
+    "PARTICIPIAL_POSTMODIFIER": {"participial_postmodifier", "universal_participial_modifier"},
+    "FINITE_OBJECT_LIST_FRAME": {"finite_object_list_frame", "universal_object_enumeration_frame"},
+    "CONTINGENCY_RELATION": {"contingency_relation"},
+    "PASSIVE": {"universal_explicit_agent_passive"},
+    "METHOD_RELATION": {"universal_method_adjunct_fronting"},
+    "PURPOSE_INFINITIVE_FRONTING": {"universal_purpose_clause_relocation"},
+    "COORDINATED_PREDICATES": {"universal_coordinated_predicate_split"},
+    "REDUCED_RELATIVE_OR_NP_MODIFIER": {"universal_relative_clause_reduction"},
+    "CONTENT_COMPLEMENT": {"universal_reporting_complement"},
 }
 
-_route_errors = {
-    family: {"observed": ROUTE_COVERAGE.get(family, []), "expected": expected}
-    for family, expected in _EXPECTED_V51_ROUTES.items()
-    if ROUTE_COVERAGE.get(family, []) != expected
-}
+_route_errors = {}
+for family, required in _EXPECTED_V6_REQUIRED_ROUTES.items():
+    observed = set(ROUTE_COVERAGE.get(family, []))
+    missing = sorted(required - observed)
+    if missing:
+        _route_errors[family] = {
+            "observed": sorted(observed),
+            "missing_required": missing,
+        }
 if _route_errors:
-    raise RuntimeError("Cell 6 v5.1 route-alignment failure: " + str(_route_errors))
+    raise RuntimeError("Cell 6 v6.1 route-alignment failure: " + str(_route_errors))
 
-if UNCOVERED:
+if "universal_method_adjunct_fronting" not in ROUTE_COVERAGE.get("METHOD_RELATION", []):
+    raise RuntimeError("Cell 6 v6.1 failed to index universal method routing.")
+if "universal_reporting_complement" not in ROUTE_COVERAGE.get("CONTENT_COMPLEMENT", []):
+    raise RuntimeError("Cell 6 v6.1 failed to index universal reporting routing.")
+
+
+_contracted_uncovered = sorted(
+    family
+    for family in _EXPECTED_V6_REQUIRED_ROUTES
+    if not ROUTE_COVERAGE.get(family)
+)
+if _contracted_uncovered:
     raise RuntimeError(
-        "Cell 6 v5.1 uncovered critical families: " + ", ".join(UNCOVERED)
+        "Cell 6 v6.1 uncovered contracted families: "
+        + ", ".join(_contracted_uncovered)
     )
 
 
@@ -3420,6 +4669,22 @@ _ROUTING_TESTS = [
     (
         "CONTINGENCY_RELATION",
         "Research claims about improvement, cost, and deployment are contingent on execution and analysis.",
+    ),
+    (
+        "PARTICIPIAL_POSTMODIFIER",
+        "Models predicting regional demand inform the allocation process.",
+    ),
+    (
+        "PASSIVE",
+        "The unfamiliar alloy was cryogenically stabilized by the laboratory.",
+    ),
+    (
+        "COORDINATED_PREDICATES",
+        "The controller reconciles telemetry and triggers the ventilation system.",
+    ),
+    (
+        "CONTENT_COMPLEMENT",
+        "The observatory reports that the instrument tracks transient emissions.",
     ),
 ]
 
@@ -3455,21 +4720,29 @@ if _test_profile is not None:
 
 if _routing_failures:
     raise RuntimeError(
-        "Cell 6 v5.1 routing self-test failure: " + str(_routing_failures)
+        "Cell 6 v6.1 routing self-test failure: " + str(_routing_failures)
     )
 
 
 print("=" * 78)
-print("CELL 6 UNIVERSAL ROUTING v5.1 CHECK")
+print("CELL 6 UNIVERSAL ROUTING v6.1 CHECK")
 print("=" * 78)
-print("Aligned Cell 5 version: v4.1")
-print("Aligned Cell 5A version: v3.4")
+print("Aligned Cell 5 version: v5")
+print("Aligned Cell 5A version: v4.3")
 print("Transformation rules:", len(RULES))
 print("Expected transformation rules:", EXPECTED_CELL6_RULE_COUNT)
-print("Uncovered critical families:", UNCOVERED)
+print("Uncovered diagnostic-only families:", UNCOVERED)
+print("Uncovered contracted families:", _contracted_uncovered)
 print("Analyzer rerun-safety check: PASSED")
 print("Sentence-splitter rerun-safety check: PASSED")
 print("Dependency-confirmed participial routing: active")
+print("Vocabulary-independent passive routing: active")
+print("Vocabulary-independent method routing: active")
+print("Vocabulary-independent purpose routing: active")
+print("Vocabulary-independent object-enumeration routing: active")
+print("Vocabulary-independent appositive routing: active")
+print("Vocabulary-independent reporting-complement routing: active")
+print("Secondary-family route indexing: active")
 print("Dependency-confirmed coordinated predicates: active")
 print("Primary/secondary family metadata: active")
 print("Routing self-tests: PASSED")
@@ -3499,10 +4772,10 @@ for family in [
 print("=" * 78)
 
 
-# ===== SOURCE NOTEBOOK CELL 11 =====
-#@title 7. VALIDATION / RANKING / ENGINE v4.3 — confidence-gated Unicode enumeration judge
+# ===== SOURCE: runtime/cell7.py =====
+#@title 7. UNIVERSAL VALIDATION / RANKING / ENGINE v5.6 — robust source-bounded non-generative integrity judge
 # Complete replacement for Cell 7.
-# Compatible with Cell 5 v4.1, Cell 5A v3.4, Cell 6 v5.1.
+# Compatible with Cell 5 v5, Cell 5A v4.3, Cell 6 v6.1.
 # Accepts arbitrary Unicode text safely; linguistic routing quality still depends
 # on the loaded spaCy model and available annotations.
 # Run Cell 7A and Cell 7B again after this cell.
@@ -3516,7 +4789,7 @@ from dataclasses import asdict
 from difflib import SequenceMatcher
 from pathlib import Path
 
-EXPECTED_CELL7_RULE_COUNT = 30
+EXPECTED_CELL7_RULE_COUNT = 42
 
 _REQUIRED_CELL7 = [
     "STATE", "CFG", "RULES", "Analyzer", "Generator", "Scanner",
@@ -3528,7 +4801,7 @@ _missing_cell7 = [name for name in _REQUIRED_CELL7 if name not in globals()]
 if _missing_cell7:
     raise RuntimeError(
         "Cell 7 cannot run. Missing: " + ", ".join(_missing_cell7)
-        + ". Run Cells 1–6 v5.1 in order first."
+        + ". Run Cells 1–6 v6.1 in order first."
     )
 if len(RULES) != EXPECTED_CELL7_RULE_COUNT:
     raise RuntimeError(
@@ -3563,8 +4836,10 @@ def sr(a, b):
 
 
 def token_change(a, b):
-    A = re.findall(r"[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*", str(a).lower())
-    B = re.findall(r"[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*", str(b).lower())
+    # Unicode-aware lexical change. Punctuation and dash variants are
+    # comparison boundaries, while the visible candidate text remains intact.
+    A = _unicode_tokens(a) if "_unicode_tokens" in globals() else re.findall(r"\w+", str(a).casefold(), flags=re.UNICODE)
+    B = _unicode_tokens(b) if "_unicode_tokens" in globals() else re.findall(r"\w+", str(b).casefold(), flags=re.UNICODE)
     return 1 - SequenceMatcher(None, A, B).ratio()
 
 
@@ -3984,14 +5259,448 @@ def _triples(doc):
     if doc is None or not doc.has_annotation("DEP"):
         return triples
     for verb in doc:
-        subjects = [x for x in verb.children if x.dep_ in {"nsubj", "nsubjpass"}]
-        objects = [x for x in verb.children if x.dep_ in {"obj", "dobj", "attr"}]
+        subjects = [x for x in verb.children if x.dep_ in {"nsubj", "nsubjpass", "nsubj:pass", "csubj"}]
+        objects = [x for x in verb.children if x.dep_ in {"obj", "dobj", "attr", "oprd"}]
         triples += [
             (sub(subject).lower(), verb.lemma_.lower(), sub(obj).lower())
             for subject in subjects
             for obj in objects
         ]
     return triples
+
+
+def _acronym_pairs(text):
+    """Discover exact expansion/acronym pairs from arbitrary input.
+
+    No acronym or expansion is hard-coded. Each parenthetical uppercase
+    acronym is paired with the nearest preceding noun phrase. Extraction uses
+    punctuation/coordinator boundaries first and spaCy syntax only to remove a
+    clause lead-in. The returned pair is an atomic discipline-specific term.
+    """
+    value = str(text or "")
+    pairs = []
+    acronym_pattern = re.compile(
+        r"\(\s*(?P<acronym>(?:[A-Z]{2,}|[A-Z][A-Z0-9]*\d[A-Z0-9]*)(?:-[A-Z0-9]+)*)\s*\)",
+        flags=re.UNICODE,
+    )
+
+    doc = _safe_doc(value)
+
+    for match in acronym_pattern.finditer(value):
+        acronym = match.group("acronym")
+        prefix = value[:match.start()]
+
+        # Start after the nearest punctuation or coordinator boundary.
+        boundary = max(prefix.rfind(","), prefix.rfind(";"), prefix.rfind(":"))
+        fragment = prefix[boundary + 1:].strip()
+        coordinator = list(re.finditer(r"(?iu)\b(?:and|or|nor)\s+", fragment))
+        if coordinator:
+            fragment = fragment[coordinator[-1].end():].strip()
+
+        # If the fragment still contains a full clause, use the parsed token
+        # ending immediately before '(' to recover its governing noun phrase.
+        expansion = ""
+        if doc is not None:
+            left_tokens = [token for token in doc if token.idx + len(token.text) <= match.start()]
+            if left_tokens:
+                tail = left_tokens[-1]
+                try:
+                    chunks = [
+                        chunk for chunk in doc.noun_chunks
+                        if chunk.start <= tail.i < chunk.end
+                        and not value[chunk.end_char:match.start()].strip()
+                    ]
+                except Exception:
+                    chunks = []
+                if chunks:
+                    expansion = min(chunks, key=lambda chunk: chunk.end - chunk.start).text.strip()
+
+        if not expansion:
+            expansion = fragment
+
+        # Remove only an attested clause lead-in. This is generic: it uses
+        # POS/dependency evidence instead of a list of domain verbs.
+        if doc is not None and expansion == fragment:
+            frag_start = match.start() - len(fragment)
+            frag_tokens = [
+                token for token in doc
+                if token.idx >= frag_start and token.idx + len(token.text) <= match.start()
+            ]
+            finite_roots = [
+                token for token in frag_tokens
+                if token.pos_ in {"VERB", "AUX"}
+                and token.dep_ in {"ROOT", "ccomp", "xcomp", "conj"}
+            ]
+            if finite_roots:
+                last_verb = finite_roots[-1]
+                after = value[last_verb.idx + len(last_verb.text):match.start()].strip()
+                if after:
+                    expansion = after
+
+        expansion = re.sub(r"(?iu)^(?:and|or|nor)\s+", "", expansion)
+        expansion = re.sub(r"\s+", " ", expansion).strip(" ,;:")
+        expansion_tokens = tuple(_unicode_tokens(expansion))
+
+        # Expansion must be a compact phrase, not a complete clause.
+        if not (1 <= len(expansion_tokens) <= 10):
+            continue
+        if doc is not None:
+            exp_doc = _safe_doc(expansion)
+            if exp_doc is not None and any(
+                token.dep_ == "ROOT" and token.pos_ in {"VERB", "AUX"}
+                and any(child.dep_ in {"nsubj", "csubj"} for child in token.children)
+                for token in exp_doc
+            ):
+                continue
+
+        pairs.append({
+            "expansion": expansion,
+            "expansion_tokens": expansion_tokens,
+            "acronym": acronym,
+            "surface": value[max(0, match.start() - len(expansion)):match.end()].strip(),
+        })
+
+    return pairs
+
+
+def _acronym_inventory(text):
+    """Count uppercase acronyms only; ordinary title-case words are excluded."""
+    return Counter(
+        token
+        for token in re.findall(
+            r"(?<![\w-])(?:[A-Z]{2,}|[A-Z][A-Z0-9]*\d[A-Z0-9]*)(?:-[A-Z0-9]+)*(?![\w-])",
+            str(text or ""),
+            flags=re.UNICODE,
+        )
+    )
+
+
+def _discipline_term_inventory(text):
+    """Return atomic acronym pairs and standalone acronyms without inference."""
+    pairs = _acronym_pairs(text)
+    pair_keys = Counter(
+        (pair["expansion_tokens"], pair["acronym"])
+        for pair in pairs
+    )
+    acronyms = _acronym_inventory(text)
+    return {
+        "pairs": pairs,
+        "pair_keys": pair_keys,
+        "acronyms": acronyms,
+    }
+
+
+def _acronym_mapping_issues(original, revised):
+    """Preserve discipline-specific acronym pairs as indivisible units.
+
+    Pair order may change. The expansion and acronym may not be separated,
+    swapped, renamed, removed, or duplicated. Standalone source acronyms must
+    retain the same counted inventory.
+    """
+    source = _discipline_term_inventory(original)
+    candidate = _discipline_term_inventory(revised)
+    issues = []
+
+    if source["pair_keys"] != candidate["pair_keys"]:
+        missing_pairs = source["pair_keys"] - candidate["pair_keys"]
+        added_pairs = candidate["pair_keys"] - source["pair_keys"]
+        if missing_pairs:
+            issues.append({
+                "type": "DISCIPLINE_ACRONYM_PAIR_REMOVED_OR_SEPARATED",
+                "pairs": [
+                    {"expansion_tokens": list(key[0]), "acronym": key[1], "count": count}
+                    for key, count in missing_pairs.items()
+                ],
+            })
+        if added_pairs:
+            issues.append({
+                "type": "DISCIPLINE_ACRONYM_PAIR_CHANGED_OR_INTRODUCED",
+                "pairs": [
+                    {"expansion_tokens": list(key[0]), "acronym": key[1], "count": count}
+                    for key, count in added_pairs.items()
+                ],
+            })
+
+    if source["acronyms"] != candidate["acronyms"]:
+        issues.append({
+            "type": "ACRONYM_INVENTORY_CHANGED",
+            "source": dict(source["acronyms"]),
+            "candidate": dict(candidate["acronyms"]),
+        })
+
+    return issues
+
+
+def _semantic_tautology_issues(text):
+    """Catch obvious acronym/term tautologies such as 'DAE is DAE'."""
+    issues = []
+    for match in re.finditer(
+        r"(?u)(?<![\w-])(?P<x>[A-Z][A-Z0-9-]{1,15})\s+"
+        r"(?:is|are|was|were|equals?|means?)\s+(?P<y>[A-Z][A-Z0-9-]{1,15})(?![\w-])",
+        str(text or ""),
+    ):
+        if match.group("x").casefold() == match.group("y").casefold():
+            issues.append("REDUNDANT_ACRONYM_COPULAR_TAUTOLOGY")
+    return issues
+
+
+_SOURCE_BOUND_FUNCTION_WORDS = {
+    "a", "an", "the", "and", "or", "nor", "but", "if", "then", "than",
+    "as", "at", "by", "for", "from", "in", "into", "of", "on", "to",
+    "under", "with", "without", "that", "which", "who", "whom", "whose",
+    "this", "these", "those", "it", "its", "is", "are", "was", "were",
+    "be", "been", "being", "do", "does", "did", "have", "has", "had",
+    "not", "no", "so", "thereby", "according", "through", "within",
+}
+
+
+def _sentence_units(text):
+    """Return normalized sentence strings without changing the candidate."""
+    value = str(text or "").strip()
+    doc = _safe_doc(value)
+    if doc is not None:
+        try:
+            units = [sent.text.strip() for sent in doc.sents if sent.text.strip()]
+            if units:
+                return units
+        except Exception:
+            pass
+    return [
+        part.strip()
+        for part in re.split(r"(?<=[.!?])\s+", value)
+        if part.strip()
+    ]
+
+
+def _content_lemmas(text):
+    """Extract content lemmas for comparison; never alter visible output."""
+    doc = _safe_doc(text)
+    output = []
+    if doc is not None:
+        for token in doc:
+            if token.is_space or token.is_punct:
+                continue
+            lemma = (token.lemma_ or token.text).casefold().strip()
+            if not lemma or lemma in _SOURCE_BOUND_FUNCTION_WORDS:
+                continue
+            if token.pos_ in {"NOUN", "PROPN", "VERB", "ADJ", "ADV", "NUM"}:
+                output.append(lemma)
+        return output
+    return [
+        token for token in _unicode_tokens(text)
+        if token not in _SOURCE_BOUND_FUNCTION_WORDS
+    ]
+
+
+def _named_entity_inventory(text):
+    """Count explicit named entities. Empty when a trained NER is unavailable."""
+    doc = _safe_doc(text)
+    if doc is None:
+        return Counter()
+    try:
+        return Counter(
+            _unicode_normalize(entity.text)
+            for entity in doc.ents
+            if entity.text.strip()
+        )
+    except Exception:
+        return Counter()
+
+
+def _sentence_start_signatures(text, minimum_width=3, maximum_width=6):
+    """Return bounded lexical prefixes for every sentence.
+
+    Three content lemmas are sufficient to identify a repeated clause opening
+    such as ``the literature of history encompasses`` even when the next
+    content word differs. Longer prefixes are also retained for diagnostics.
+    """
+    signatures = []
+    for sentence in _sentence_units(text):
+        lemmas = _content_lemmas(sentence)
+        if len(lemmas) < minimum_width:
+            continue
+        upper = min(maximum_width, len(lemmas))
+        signatures.append({
+            "minimum": tuple(lemmas[:minimum_width]),
+            "prefixes": [tuple(lemmas[:width]) for width in range(minimum_width, upper + 1)],
+            "sentence": sentence,
+        })
+    return signatures
+
+
+def _repeated_sentence_openings(text, minimum_width=3):
+    """Count repeated sentence openings using a stable minimum prefix."""
+    records = _sentence_start_signatures(text, minimum_width=minimum_width)
+    return Counter(record["minimum"] for record in records)
+
+
+def _repeated_ngram_inventory(text, minimum=3, maximum=8):
+    """Return repeated lexical n-grams and their counts."""
+    tokens = _unicode_tokens(text)
+    repeated = Counter()
+    for width in range(minimum, min(maximum, len(tokens)) + 1):
+        counts = Counter(tuple(tokens[i:i + width]) for i in range(len(tokens) - width + 1))
+        for ngram, count in counts.items():
+            if count > 1:
+                repeated[ngram] = count
+    return repeated
+
+
+def _source_bounded_integrity_issues(original, revised):
+    """Reject newly added or repeated content in a non-generative rewrite.
+
+    The test permits grammatical scaffolding and derivational restructuring,
+    but rejects new named entities, duplicated sentences/openings, newly
+    repeated lexical spans, unexplained content-word inflation, and excessive
+    candidate expansion.
+    """
+    issues = []
+    source_text = str(original or "")
+    candidate_text = str(revised or "")
+
+    source_tokens = _unicode_tokens(source_text)
+    candidate_tokens = _unicode_tokens(candidate_text)
+    source_sentences = _sentence_units(source_text)
+    candidate_sentences = _sentence_units(candidate_text)
+
+    # Exact sentence duplication introduced by the candidate.
+    source_sentence_counts = Counter(_unicode_normalize(x) for x in source_sentences)
+    candidate_sentence_counts = Counter(_unicode_normalize(x) for x in candidate_sentences)
+    duplicated_sentences = {
+        sentence: count
+        for sentence, count in candidate_sentence_counts.items()
+        if count > source_sentence_counts.get(sentence, 0) and count > 1
+    }
+    if duplicated_sentences:
+        issues.append({
+            "type": "REPEATED_SENTENCE_INTRODUCED",
+            "items": duplicated_sentences,
+        })
+
+    # Repeated sentence openings, the defect visible in the history example.
+    source_starts = _repeated_sentence_openings(source_text, minimum_width=3)
+    candidate_starts = _repeated_sentence_openings(candidate_text, minimum_width=3)
+    repeated_starts = {
+        " ".join(signature): count
+        for signature, count in candidate_starts.items()
+        if count > 1 and count > source_starts.get(signature, 0)
+    }
+    if repeated_starts:
+        issues.append({
+            "type": "REPEATED_SENTENCE_OPENING_INTRODUCED",
+            "items": repeated_starts,
+        })
+
+    # Newly repeated 3+ token spans.
+    source_repeats = _repeated_ngram_inventory(source_text)
+    candidate_repeats = _repeated_ngram_inventory(candidate_text)
+    new_repeats = {
+        " ".join(ngram): count
+        for ngram, count in candidate_repeats.items()
+        if count > source_repeats.get(ngram, 0)
+    }
+    if new_repeats:
+        # Report shortest, most actionable spans only.
+        shortest = sorted(new_repeats.items(), key=lambda item: (len(item[0].split()), item[0]))[:8]
+        issues.append({
+            "type": "REPEATED_LEXICAL_SPAN_INTRODUCED",
+            "items": dict(shortest),
+        })
+
+    # New named entities are a hard factual addition.
+    source_entities = _named_entity_inventory(source_text)
+    candidate_entities = _named_entity_inventory(candidate_text)
+    added_entities = candidate_entities - source_entities
+    if added_entities:
+        issues.append({
+            "type": "NAMED_ENTITY_INTRODUCED",
+            "items": dict(added_entities),
+        })
+
+    # Candidate should not expand substantially. A small allowance supports
+    # relative pronouns and grammatical scaffolding used by deterministic rules.
+    if source_tokens:
+        ratio = len(candidate_tokens) / max(len(source_tokens), 1)
+        allowance = max(5, int(round(len(source_tokens) * 0.18)))
+        if len(candidate_tokens) > len(source_tokens) + allowance and ratio > 1.24:
+            issues.append({
+                "type": "EXCESSIVE_CONTENT_EXPANSION",
+                "source_tokens": len(source_tokens),
+                "candidate_tokens": len(candidate_tokens),
+                "ratio": round(ratio, 3),
+            })
+
+    # Content-lemma counts may change through inflection, but unexplained
+    # multiplicative inflation indicates repetition or added propositions.
+    source_content = Counter(_content_lemmas(source_text))
+    candidate_content = Counter(_content_lemmas(candidate_text))
+    inflated = {
+        lemma: {"source": source_content.get(lemma, 0), "candidate": count}
+        for lemma, count in candidate_content.items()
+        if count >= 2
+        and count > source_content.get(lemma, 0) + 1
+        and lemma not in _SOURCE_BOUND_FUNCTION_WORDS
+    }
+    if inflated:
+        issues.append({
+            "type": "CONTENT_LEMMA_REPETITION_INTRODUCED",
+            "items": inflated,
+        })
+
+    return issues
+
+
+def _human_style_penalties(original, candidate_text):
+    """Soft human-editor preferences; never override hard safety gates."""
+    penalties = []
+    revised = str(candidate_text or "")
+
+    # Hypothesis labels are findings under evaluation, not evidence sources.
+    if re.search(r"(?iu)\baccording\s+to\s+H\d+[A-Za-z]?\b", revised):
+        penalties.append({"code": "AWKWARD_HYPOTHESIS_ATTRIBUTION", "weight": 0.08})
+
+    # Penalize a demonstrative-led sentence introduced by restructuring when
+    # the source did not begin a sentence that way. This is only a tie-breaker.
+    source_demo = len(re.findall(r"(?imu)(?:^|[.!?]\s+)\s*(?:this|that|these|those)\b", str(original or "")))
+    candidate_demo = len(re.findall(r"(?imu)(?:^|[.!?]\s+)\s*(?:this|that|these|those)\b", revised))
+    if candidate_demo > source_demo:
+        penalties.append({"code": "NEW_DEMONSTRATIVE_ANTECEDENT", "weight": 0.05})
+
+    return penalties
+
+
+def _v5_structural_signature(doc):
+    """Extract vocabulary-independent semantic structure for diagnostics."""
+    signature = {
+        "roots": [],
+        "subjects": [],
+        "objects": [],
+        "passive": False,
+        "agents": [],
+        "complements": [],
+    }
+    if doc is None or not getattr(doc, "has_annotation", lambda *_: False)("DEP"):
+        return signature
+
+    for token in doc:
+        if token.dep_ == "ROOT":
+            signature["roots"].append(token.lemma_.casefold())
+        if token.dep_ in {"nsubj", "nsubjpass", "nsubj:pass", "csubj"}:
+            signature["subjects"].append(_unicode_normalize(sub(token)))
+        if token.dep_ in {"obj", "dobj", "attr", "oprd"}:
+            signature["objects"].append(_unicode_normalize(sub(token)))
+        if token.dep_ in {"nsubjpass", "nsubj:pass", "auxpass", "aux:pass"}:
+            signature["passive"] = True
+        if token.dep_ in {"agent", "obl:agent"}:
+            signature["agents"].append(_unicode_normalize(sub(token)))
+        if token.dep_ in {"ccomp", "xcomp", "advcl", "relcl", "acl"}:
+            signature["complements"].append((token.dep_, token.lemma_.casefold()))
+    return signature
+
+
+def _v5_family_kind(candidate):
+    family = str(getattr(candidate, "family", "") or "")
+    return "universal" if "universal_" in family.casefold() else "specialized"
 
 
 # =====================================================================
@@ -4052,6 +5761,51 @@ class Validator:
             )
 
         # -------------------------------------------------------------
+        # Acronym-definition and tautology integrity
+        # -------------------------------------------------------------
+        acronym_issues = _acronym_mapping_issues(original, revised)
+        tautology_issues = _semantic_tautology_issues(revised)
+        checks["acronym_mapping_issues"] = acronym_issues
+        checks["semantic_tautology_issues"] = tautology_issues
+        if acronym_issues:
+            reject(
+                "ACRONYM_MAPPING_REJECTION",
+                "A discipline-specific acronym pair or acronym inventory changed: "
+                + json.dumps(acronym_issues, ensure_ascii=False),
+            )
+        if tautology_issues:
+            reject(
+                "GRAMMAR_REJECTION",
+                "Candidate contains an obvious acronym tautology: "
+                + " | ".join(tautology_issues),
+            )
+
+        # -------------------------------------------------------------
+        # Source-bounded non-generative integrity
+        # -------------------------------------------------------------
+        source_bound_issues = _source_bounded_integrity_issues(original, revised)
+        checks["source_bounded_integrity_issues"] = source_bound_issues
+        if source_bound_issues:
+            issue_types = {item.get("type") for item in source_bound_issues}
+            if issue_types & {
+                "REPEATED_SENTENCE_INTRODUCED",
+                "REPEATED_SENTENCE_OPENING_INTRODUCED",
+                "REPEATED_LEXICAL_SPAN_INTRODUCED",
+                "CONTENT_LEMMA_REPETITION_INTRODUCED",
+            }:
+                reject(
+                    "REPETITION_REJECTION",
+                    "Candidate introduced repetition not present in the source: "
+                    + json.dumps(source_bound_issues, ensure_ascii=False),
+                )
+            if issue_types & {"NAMED_ENTITY_INTRODUCED", "EXCESSIVE_CONTENT_EXPANSION"}:
+                reject(
+                    "CONTENT_ADDITION_REJECTION",
+                    "Candidate introduced or expanded content beyond the source: "
+                    + json.dumps(source_bound_issues, ensure_ascii=False),
+                )
+
+        # -------------------------------------------------------------
         # Realization gate
         # -------------------------------------------------------------
         realization = list(realization_issues(revised) or [])
@@ -4064,6 +5818,9 @@ class Validator:
 
         source_doc = _safe_doc(original)
         candidate_doc = _safe_doc(revised)
+        checks["source_structure"] = _v5_structural_signature(source_doc)
+        checks["candidate_structure"] = _v5_structural_signature(candidate_doc)
+        checks["candidate_rule_kind"] = _v5_family_kind(candidate)
 
         # -------------------------------------------------------------
         # Polarity: compare marker inventory; retain dependency scope only
@@ -4146,8 +5903,8 @@ class Validator:
 
         if not source_triples and not candidate_triples:
             simple = (
-                r"(?is)^\s*(?P<s>[A-Z][A-Za-z0-9_-]*)\s+"
-                r"(?P<v>\w+(?:ed|s))\s+(?P<o>[A-Z][A-Za-z0-9_-]*)"
+                r"(?iu)^\s*(?P<s>[^\W\d_][\w-]*)\s+"
+                r"(?P<v>[^\W\d_][\w-]*)\s+(?P<o>[^\W\d_][\w-]*)"
             )
             source_match = re.match(simple, original)
             candidate_match = re.match(simple, revised)
@@ -4263,6 +6020,16 @@ class Ranker:
             ok, failures, checks = Validator().validate(
                 original, candidate, analysis, profile, user_terms, mode
             )
+            from nll_v28_11_english_quality import defects as _v2811_defects, style_cost as _v2811_style_cost
+            _v2811_grammar_issues = _v2811_defects(candidate.text)
+            if _v2811_grammar_issues:
+                ok = False
+                failures = list(failures) + ["GRAMMAR_REJECTION"]
+                checks["failures"] = list(dict.fromkeys(list(checks.get("failures") or []) + failures))
+                checks["v2811_grammar_issues"] = _v2811_grammar_issues
+                checks["accepted"] = False
+            _v2811_cost = _v2811_style_cost(candidate.text)
+            checks["v2811_naturalness_penalty"] = round(_v2811_cost, 4)
             change = checks.get("change", token_change(original, candidate.text))
             fit = max(0, 1 - abs(change - target) / max(target, .10))
             sts = checks.get("sts")
@@ -4285,13 +6052,25 @@ class Ranker:
                 else .65
             )
             grammar = max(.6, 1 - .1 * max(0, checks.get("grammar_delta", 0)))
+            style_penalties = _human_style_penalties(original, candidate.text)
+            checks["human_style_penalties"] = style_penalties
+            style_penalty = sum(float(item.get("weight", 0) or 0) for item in style_penalties)
+            # Universal rules provide coverage for unseen vocabulary. A tiny
+            # tie-break preference keeps the long-tested specialized rule when
+            # both candidates are otherwise equivalent; it never changes hard
+            # acceptance and does not prevent a universal candidate from winning.
+            rule_kind = checks.get("candidate_rule_kind", "specialized")
+            provenance_fit = .98 if rule_kind == "universal" else 1.0
             candidate.score = (
                 100 * (
-                    .43 * semantic
+                    .42 * semantic
                     + .22 * fit
                     + .15 * lane_fit
                     + .12 * grammar
-                    + .08 * candidate.priority
+                    + .07 * candidate.priority
+                    + .02 * provenance_fit
+                    - style_penalty
+                    - min(.24, _v2811_cost / 100.0)
                 )
                 if ok else -1e9
             )
@@ -4362,6 +6141,12 @@ class Engine:
                 "nli_forward": item.checks.get("nli_forward"),
                 "nli_reverse": item.checks.get("nli_reverse"),
                 "score": item.score,
+                "rule_kind": item.checks.get("candidate_rule_kind"),
+                "source_structure": item.checks.get("source_structure"),
+                "candidate_structure": item.checks.get("candidate_structure"),
+                "acronym_mapping_issues": item.checks.get("acronym_mapping_issues", []),
+                "human_style_penalties": item.checks.get("human_style_penalties", []),
+                "source_bounded_integrity_issues": item.checks.get("source_bounded_integrity_issues", []),
             }
             for item in good + bad
         ]
@@ -4373,6 +6158,9 @@ class Engine:
                 for code in item.checks.get("failures", [])
             )
             precedence = [
+                "CONTENT_ADDITION_REJECTION",
+                "REPETITION_REJECTION",
+                "ACRONYM_MAPPING_REJECTION",
                 "TERMINOLOGY_REJECTION",
                 "POLARITY_REJECTION",
                 "MODALITY_REJECTION",
@@ -4449,6 +6237,19 @@ class Engine:
                             "No scanner finding targeted this sentence.",
                             [], {}, {},
                         )
+                    # V28 source-grounded, conservative human-style review.
+                    # V27 proofreading happens in the existing English API layer.
+                    from nll_v28_human_style import choose_rewrite
+                    v28_text, v28_gate = choose_rewrite(
+                        sentence, item.revised, workflow, user_terms
+                    )
+                    if v28_text != item.revised:
+                        item.revised = v28_text
+                        item.reason = (item.reason or "") + " V28 guarded refinement."
+                    if v28_text != sentence and item.status == "NOT_TARGETED":
+                        item.status = "SUCCESS"
+                    item.diagnostics = dict(item.diagnostics or {})
+                    item.diagnostics["v28_human_style"] = v28_gate
                     results.append(item)
                     output_sentences.append(item.revised)
                     done += 1
@@ -4574,7 +6375,7 @@ _pol_ok, _pol_fail, _ = Validator().validate(
 )
 if "POLARITY_REJECTION" in _pol_fail:
     raise RuntimeError(
-        "Cell 7 v4.3 failed: polarity-preserving 'without' movement was rejected."
+        "Cell 7 v5.6 failed: polarity-preserving 'without' movement was rejected."
     )
 
 # 2. Enumeration must survive when the candidate reorganizes/splits text.
@@ -4592,7 +6393,7 @@ _, _enum_fail, _ = Validator().validate(
 )
 if "ENUMERATION_REJECTION" in _enum_fail:
     raise RuntimeError(
-        "Cell 7 v4.3 failed: preserved enumeration was rejected."
+        "Cell 7 v5.6 failed: preserved enumeration was rejected."
     )
 
 # 3. Malformed realization must fail at the judge even if it somehow bypasses 5A.
@@ -4618,7 +6419,7 @@ _, _bad_fail, _ = Validator().validate(
 )
 if "GRAMMAR_REJECTION" not in _bad_fail:
     raise RuntimeError(
-        "Cell 7 v4.3 failed: malformed participial fragment was not rejected."
+        "Cell 7 v5.6 failed: malformed participial fragment was not rejected."
     )
 
 # 4. Appositive before the true list must not become a pseudo-member.
@@ -4638,7 +6439,7 @@ _, _long_enum_fail, _ = Validator().validate(
 )
 if "ENUMERATION_REJECTION" in _long_enum_fail:
     raise RuntimeError(
-        "Cell 7 v4.3 failed: appositive boundary corrupted enumeration extraction."
+        "Cell 7 v5.6 failed: appositive boundary corrupted enumeration extraction."
     )
 
 # 5. Hyphenated list members must remain intact during comparison.
@@ -4658,21 +6459,21 @@ _, _hyphen_fail, _ = Validator().validate(
 )
 if "ENUMERATION_REJECTION" in _hyphen_fail:
     raise RuntimeError(
-        "Cell 7 v4.3 failed: hyphenated list member was split or lost."
+        "Cell 7 v5.6 failed: hyphenated list member was split or lost."
     )
 
 # 6. Unicode punctuation variants must compare as the same content tokens.
 if _unicode_tokens("re-examination data") != _unicode_tokens("re examination data"):
     raise RuntimeError(
-        "Cell 7 v4.3 failed: ASCII hyphen token normalization mismatch."
+        "Cell 7 v5.6 failed: ASCII hyphen token normalization mismatch."
     )
 if _unicode_tokens("matched–data") != _unicode_tokens("matched-data"):
     raise RuntimeError(
-        "Cell 7 v4.3 failed: Unicode dash token normalization mismatch."
+        "Cell 7 v5.6 failed: Unicode dash token normalization mismatch."
     )
 if _unicode_tokens("ALCEF–RSF") != _unicode_tokens("ALCEF-RSF"):
     raise RuntimeError(
-        "Cell 7 v4.3 failed: acronym dash normalization mismatch."
+        "Cell 7 v5.6 failed: acronym dash normalization mismatch."
     )
 
 # 7. Boundary-corrupted pseudo-members must be rejected, while legitimate
@@ -4681,19 +6482,226 @@ if _plausible_enumeration_member(
     "Framework X (FX), a protocol consisting of native contracts, historical contracts"
 ):
     raise RuntimeError(
-        "Cell 7 v4.3 failed: appositive pseudo-member passed confidence gate."
+        "Cell 7 v5.6 failed: appositive pseudo-member passed confidence gate."
     )
 if not _plausible_enumeration_member("disjoint re-examination data"):
     raise RuntimeError(
-        "Cell 7 v4.3 failed: valid hyphenated member failed confidence gate."
+        "Cell 7 v5.6 failed: valid hyphenated member failed confidence gate."
     )
 if not _plausible_enumeration_member("independently held-out testing"):
     raise RuntimeError(
-        "Cell 7 v4.3 failed: valid multiword member failed confidence gate."
+        "Cell 7 v5.6 failed: valid multiword member failed confidence gate."
+    )
+
+# 8. Unseen-vocabulary realization must remain acceptable when structurally valid.
+_unseen_source = "Models predicting regional demand inform the allocation process."
+_unseen_candidate = Candidate(
+    "Models that predict regional demand inform the allocation process.",
+    "Balanced", "universal_participial_modifier", "validator self-test", .87,
+)
+_unseen_analysis = _test_analyzer.analyze(_unseen_source, _test_profile, set())
+_unseen_ok, _unseen_fail, _unseen_checks = Validator().validate(
+    _unseen_source, _unseen_candidate, _unseen_analysis, _test_profile, set(), "Balanced"
+)
+if "GRAMMAR_REJECTION" in _unseen_fail:
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: valid unseen-vocabulary finite relative clause was rejected: "
+        + str(_unseen_fail)
+    )
+
+# 9. Unknown explicit-agent passive must preserve orientation after active recast.
+_passive_source = "The unfamiliar alloy was cryogenically stabilized by the laboratory."
+_passive_candidate = Candidate(
+    "The laboratory cryogenically stabilized the unfamiliar alloy.",
+    "Structural", "universal_explicit_agent_passive", "validator self-test", .89,
+)
+_passive_analysis = _test_analyzer.analyze(_passive_source, _test_profile, set())
+_passive_ok, _passive_fail, _ = Validator().validate(
+    _passive_source, _passive_candidate, _passive_analysis, _test_profile, set(), "Structural"
+)
+if "GRAMMAR_REJECTION" in _passive_fail or "SEMANTIC_REJECTION" in _passive_fail:
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: valid unseen-vocabulary passive/active recast was rejected: "
+        + str(_passive_fail)
+    )
+
+# 10. Registry must contain all 42 unique rules after universal expansion.
+_v5_rule_names = [registered.name for registered in RULES]
+_v5_duplicates = sorted(name for name, count in Counter(_v5_rule_names).items() if count > 1)
+if _v5_duplicates:
+    raise RuntimeError("Cell 7 v5.6 duplicate rule registration: " + ", ".join(_v5_duplicates))
+if len(RULES) != EXPECTED_CELL7_RULE_COUNT:
+    raise RuntimeError(
+        f"Cell 7 v5.6 expected {EXPECTED_CELL7_RULE_COUNT} rules but found {len(RULES)}."
+    )
+
+# 11. Generic discipline-term mappings must remain stable.
+_term_source = (
+    "The process compared spectral response matrix (SRM), adaptive control "
+    "protocol (ACP), and baseline measurements."
+)
+_term_swapped_bad = Candidate(
+    "The process compared spectral response matrix (ACP), adaptive control "
+    "protocol (SRM), and baseline measurements.",
+    "Balanced", "TEST", "generic acronym mapping self-test", .5,
+)
+_term_analysis = _test_analyzer.analyze(_term_source, _test_profile, set())
+_, _term_bad_fail, _term_bad_checks = Validator().validate(
+    _term_source, _term_swapped_bad, _term_analysis, _test_profile, set(), "Balanced"
+)
+if "ACRONYM_MAPPING_REJECTION" not in _term_bad_fail:
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: swapped generic acronym mappings were not rejected: "
+        + str(_term_bad_checks.get("acronym_mapping_issues"))
+    )
+
+# 12. Reordering complete atomic pairs is allowed.
+_term_reordered_good = Candidate(
+    "The process compared adaptive control protocol (ACP), spectral response "
+    "matrix (SRM), and baseline measurements.",
+    "Balanced", "TEST", "generic acronym reorder self-test", .5,
+)
+_, _term_good_fail, _term_good_checks = Validator().validate(
+    _term_source, _term_reordered_good, _term_analysis, _test_profile, set(), "Balanced"
+)
+if "ACRONYM_MAPPING_REJECTION" in _term_good_fail:
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: intact reordered discipline-term pairs were rejected: "
+        + str(_term_good_checks.get("acronym_mapping_issues"))
+    )
+
+# 13. Separating an acronym from its expansion is rejected.
+_term_separated_bad = Candidate(
+    "The process compared SRM, adaptive control protocol (ACP), and baseline measurements.",
+    "Balanced", "TEST", "generic acronym separation self-test", .5,
+)
+_, _term_sep_fail, _ = Validator().validate(
+    _term_source, _term_separated_bad, _term_analysis, _test_profile, set(), "Balanced"
+)
+if "ACRONYM_MAPPING_REJECTION" not in _term_sep_fail:
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: separated discipline-term pair was not rejected."
+    )
+
+# 14. Acronym discovery is case-sensitive and vocabulary-independent.
+if _acronym_inventory("The method used SRM, ACP, FGSM, and H2.") != Counter({"SRM":1,"ACP":1,"FGSM":1,"H2":1}):
+    raise RuntimeError("Cell 7 v5.6 failed: generic acronym inventory is inaccurate.")
+if _acronym_inventory("The framework compared raw features."):
+    raise RuntimeError("Cell 7 v5.6 failed: ordinary words were misclassified as acronyms.")
+if _semantic_tautology_issues("SRM is SRM.") != ["REDUNDANT_ACRONYM_COPULAR_TAUTOLOGY"]:
+    raise RuntimeError("Cell 7 v5.6 failed: generic acronym tautology was not detected.")
+
+# 15. Awkward hypothesis attribution and new demonstratives are soft penalties.
+
+
+_style_probe = _human_style_penalties(
+    "Android conditions did not remain within the thresholds; H2 was not supported.",
+    "According to H2, Android conditions did not remain within the thresholds. "
+    "This was not supported.",
+)
+_style_codes = {item["code"] for item in _style_probe}
+if "AWKWARD_HYPOTHESIS_ATTRIBUTION" not in _style_codes:
+    raise RuntimeError("Cell 7 v5.6 failed: awkward H2 attribution penalty missing.")
+if "NEW_DEMONSTRATIVE_ANTECEDENT" not in _style_codes:
+    raise RuntimeError("Cell 7 v5.6 failed: demonstrative antecedent penalty missing.")
+
+# 16. Source-bounded non-generative integrity tests.
+_repeat_source = (
+    "The literature of history encompasses foundational narratives, "
+    "transformative methodologies, and compelling modern accounts."
+)
+_repeat_bad = (
+    "The literature of history encompasses foundational narratives. "
+    "The literature of history encompasses transformative methodologies and compelling modern accounts."
+)
+_repeat_issues = _source_bounded_integrity_issues(_repeat_source, _repeat_bad)
+_repeat_types = {item.get("type") for item in _repeat_issues}
+if "REPEATED_SENTENCE_OPENING_INTRODUCED" not in _repeat_types:
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: repeated sentence opening evidence is missing: "
+        + repr(_repeat_issues)
+    )
+_repeat_candidate = Candidate(
+    _repeat_bad, "Structural", "TEST", "source-bounded repetition self-test", .5
+)
+_repeat_analysis = _test_analyzer.analyze(_repeat_source, _test_profile, set())
+_, _repeat_failures, _repeat_checks = Validator().validate(
+    _repeat_source,
+    _repeat_candidate,
+    _repeat_analysis,
+    _test_profile,
+    set(),
+    "Structural",
+)
+if "REPETITION_REJECTION" not in _repeat_failures:
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: repeated output was not rejected by Validator: "
+        + repr(_repeat_checks.get("source_bounded_integrity_issues"))
+    )
+
+_repeat_good = (
+    "Foundational narratives shape the field. "
+    "Transformative methodologies explain later developments."
+)
+if _source_bounded_integrity_issues(_repeat_source, _repeat_good):
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: distinct sentence openings were falsely flagged: "
+        + repr(_source_bounded_integrity_issues(_repeat_source, _repeat_good))
+    )
+
+_exact_repeat_bad = "The model was evaluated. The model was evaluated."
+_exact_repeat_issues = _source_bounded_integrity_issues(
+    "The model was evaluated.", _exact_repeat_bad
+)
+if not any(item.get("type") == "REPEATED_SENTENCE_INTRODUCED" for item in _exact_repeat_issues):
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: repeated sentence was not detected: "
+        + repr(_exact_repeat_issues)
+    )
+
+_entity_addition_issues = _source_bounded_integrity_issues(
+    "The study evaluated the classifier.",
+    "The study evaluated the classifier at Microsoft Research.",
+)
+if _named_entity_inventory("The study evaluated the classifier at Microsoft Research.") and not any(
+    item.get("type") == "NAMED_ENTITY_INTRODUCED" for item in _entity_addition_issues
+):
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: introduced named entity was not detected: "
+        + repr(_entity_addition_issues)
+    )
+
+# Legitimate deterministic restructuring must not be rejected merely because
+# function words or a relative pronoun were added.
+_source_bound_good = _source_bounded_integrity_issues(
+    "Models predicting regional demand inform the allocation process.",
+    "Models that predict regional demand inform the allocation process.",
+)
+if _source_bound_good:
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: safe grammatical scaffolding was rejected: "
+        + repr(_source_bound_good)
+    )
+
+_pair_probe = _acronym_pairs(
+    "The process compared spectral response matrix (SRM), adaptive control protocol (ACP), and baselines."
+)
+_pair_probe_keys = {
+    (pair["expansion_tokens"], pair["acronym"])
+    for pair in _pair_probe
+}
+_expected_pair_probe = {
+    (("spectral", "response", "matrix"), "SRM"),
+    (("adaptive", "control", "protocol"), "ACP"),
+}
+if _pair_probe_keys != _expected_pair_probe:
+    raise RuntimeError(
+        "Cell 7 v5.6 failed: generic atomic-pair extraction mismatch: "
+        + repr(_pair_probe)
     )
 
 print("=" * 78)
-print("CELL 7 VALIDATION / RANKING / ENGINE v4.3 LOADED")
+print("CELL 7 UNIVERSAL VALIDATION / RANKING / ENGINE v5.6 LOADED")
 print("=" * 78)
 print("Validator: OK")
 print("Ranker: OK")
@@ -4706,6 +6714,24 @@ print("Hyphen/dash-insensitive content comparison: active")
 print("Parser-artifact group filtering: active")
 print("Enumeration-member confidence gate: active")
 print("Noisy-superset group suppression: active")
+print("Source-bounded non-generative integrity: active")
+print("New named-entity addition rejection: active")
+print("Repeated sentence/opening/span rejection: active")
+print("Adaptive three-lemma sentence-opening detection: active")
+print("Validator-level repetition rejection self-test: PASSED")
+print("Content-expansion rejection: active")
+print("42-rule specialized + universal candidate judging: active")
+print("Vocabulary-independent structural signatures: active")
+print("Universal-rule ranking provenance: active")
+print("Generic atomic discipline-term extraction: active")
+print("No hard-coded acronym vocabulary: active")
+print("Acronym-definition mapping safeguard: active")
+print("Case-sensitive acronym discovery without hard-coded terms: active")
+print("Acronym separation/swap/duplication rejection: active")
+print("Acronym tautology rejection: active")
+print("Human-style hypothesis-attribution penalty: active")
+print("Demonstrative-antecedent ranking penalty: active")
+print("Unseen-vocabulary judge self-tests: PASSED")
 print("Cell 5A realization gate rechecked by judge: active")
 print("Optional STS/NLI signals: soft unless contradiction is detected")
 print("Runtime warning-state safety: active")
@@ -4715,18 +6741,18 @@ print("Expected rule count:", EXPECTED_CELL7_RULE_COUNT)
 print("=" * 78)
 
 
-# ===== SOURCE NOTEBOOK CELL 12 =====
-#@title 7A. RUNTIME-STATE COMPATIBILITY v2 — aligned with Cell 7 v4
+# ===== SOURCE: runtime/cell7a.py =====
+#@title 7A. RUNTIME-STATE COMPATIBILITY v3 — aligned with Cell 7 v5 / 42 rules
 # Complete replacement for Cell 7A.
-# Run AFTER Cell 7 v4 and BEFORE Cell 7B / Cells 8–10.
+# Run AFTER Cell 7 v5 and BEFORE Cell 7B / Cells 8–10.
 #
-# Cell 7 v4 already initializes STATE internally. This compatibility layer
+# Cell 7 v5 already initializes STATE internally. This compatibility layer
 # keeps direct Validator/Ranker/Engine.one calls safe, preserves the legacy
 # _surface_key alias, prevents wrapper stacking, and recreates ENGINE once.
 # It does not change routing, transformation rules, validation policy,
 # ranking weights, or must-paraphrase policy.
 
-EXPECTED_7A_RULE_COUNT = 30
+EXPECTED_7A_RULE_COUNT = 42
 
 _REQUIRED_7A = [
     "STATE", "RULES", "Validator", "Ranker", "Engine", "ENGINE",
@@ -4736,7 +6762,7 @@ _missing_7a = [name for name in _REQUIRED_7A if name not in globals()]
 if _missing_7a:
     raise RuntimeError(
         "Cell 7A cannot run. Missing: " + ", ".join(_missing_7a)
-        + ". Run Cell 7 v4 first."
+        + ". Run Cell 7 v5 first."
     )
 
 if len(RULES) != EXPECTED_7A_RULE_COUNT:
@@ -4775,40 +6801,40 @@ _ensure_runtime_state()
 # methods as the canonical bases. If this cell is rerun without rerunning
 # Cell 7, restore those bases before wrapping again.
 
-if not hasattr(Validator, "_nll_state_safe_base_validate_v2"):
-    Validator._nll_state_safe_base_validate_v2 = Validator.validate
+if not hasattr(Validator, "_nll_state_safe_base_validate_v3"):
+    Validator._nll_state_safe_base_validate_v3 = Validator.validate
 else:
-    Validator.validate = Validator._nll_state_safe_base_validate_v2
+    Validator.validate = Validator._nll_state_safe_base_validate_v3
 
-if not hasattr(Ranker, "_nll_state_safe_base_rank_v2"):
-    Ranker._nll_state_safe_base_rank_v2 = Ranker.rank
+if not hasattr(Ranker, "_nll_state_safe_base_rank_v3"):
+    Ranker._nll_state_safe_base_rank_v3 = Ranker.rank
 else:
-    Ranker.rank = Ranker._nll_state_safe_base_rank_v2
+    Ranker.rank = Ranker._nll_state_safe_base_rank_v3
 
-if not hasattr(Engine, "_nll_state_safe_base_one_v2"):
-    Engine._nll_state_safe_base_one_v2 = Engine.one
+if not hasattr(Engine, "_nll_state_safe_base_one_v3"):
+    Engine._nll_state_safe_base_one_v3 = Engine.one
 else:
-    Engine.one = Engine._nll_state_safe_base_one_v2
+    Engine.one = Engine._nll_state_safe_base_one_v3
 
 
-def _validate_with_runtime_state_v2(self, *args, **kwargs):
+def _validate_with_runtime_state_v3(self, *args, **kwargs):
     _ensure_runtime_state()
-    return Validator._nll_state_safe_base_validate_v2(self, *args, **kwargs)
+    return Validator._nll_state_safe_base_validate_v3(self, *args, **kwargs)
 
 
-def _rank_with_runtime_state_v2(self, *args, **kwargs):
+def _rank_with_runtime_state_v3(self, *args, **kwargs):
     _ensure_runtime_state()
-    return Ranker._nll_state_safe_base_rank_v2(self, *args, **kwargs)
+    return Ranker._nll_state_safe_base_rank_v3(self, *args, **kwargs)
 
 
-def _one_with_runtime_state_v2(self, *args, **kwargs):
+def _one_with_runtime_state_v3(self, *args, **kwargs):
     _ensure_runtime_state()
-    return Engine._nll_state_safe_base_one_v2(self, *args, **kwargs)
+    return Engine._nll_state_safe_base_one_v3(self, *args, **kwargs)
 
 
-Validator.validate = _validate_with_runtime_state_v2
-Ranker.rank = _rank_with_runtime_state_v2
-Engine.one = _one_with_runtime_state_v2
+Validator.validate = _validate_with_runtime_state_v3
+Ranker.rank = _rank_with_runtime_state_v3
+Engine.one = _one_with_runtime_state_v3
 
 # Recreate engine after wrapper installation.
 ENGINE = Engine()
@@ -4822,19 +6848,19 @@ STATE.clear()
 _ensure_runtime_state()
 
 if "warnings" not in STATE or not isinstance(STATE["warnings"], list):
-    raise RuntimeError("Cell 7A v2 failed: warnings state was not restored.")
+    raise RuntimeError("Cell 7A v3 failed: warnings state was not restored.")
 
 if _surface_key("A test.") != surface_key("A test."):
-    raise RuntimeError("Cell 7A v2 failed: legacy surface-key alias mismatch.")
+    raise RuntimeError("Cell 7A v3 failed: legacy surface-key alias mismatch.")
 
-if getattr(Validator.validate, "__name__", "") != "_validate_with_runtime_state_v2":
-    raise RuntimeError("Cell 7A v2 failed: Validator wrapper not installed.")
+if getattr(Validator.validate, "__name__", "") != "_validate_with_runtime_state_v3":
+    raise RuntimeError("Cell 7A v3 failed: Validator wrapper not installed.")
 
-if getattr(Ranker.rank, "__name__", "") != "_rank_with_runtime_state_v2":
-    raise RuntimeError("Cell 7A v2 failed: Ranker wrapper not installed.")
+if getattr(Ranker.rank, "__name__", "") != "_rank_with_runtime_state_v3":
+    raise RuntimeError("Cell 7A v3 failed: Ranker wrapper not installed.")
 
-if getattr(Engine.one, "__name__", "") != "_one_with_runtime_state_v2":
-    raise RuntimeError("Cell 7A v2 failed: Engine.one wrapper not installed.")
+if getattr(Engine.one, "__name__", "") != "_one_with_runtime_state_v3":
+    raise RuntimeError("Cell 7A v3 failed: Engine.one wrapper not installed.")
 
 # Direct Validator smoke test, the scenario that previously caused
 # KeyError('warnings'). The exact validation outcome is irrelevant here;
@@ -4861,13 +6887,52 @@ if _test_profile is not None:
         )
     except KeyError as exc:
         raise RuntimeError(
-            "Cell 7A v2 failed direct Validator state test: " + repr(exc)
+            "Cell 7A v3 failed direct Validator state test: " + repr(exc)
         )
 
+# Verify the recreated instance is bound to the current class wrapper.
+_live_one_func = getattr(getattr(ENGINE, "one", None), "__func__", None)
+if _live_one_func is not Engine.one:
+    raise RuntimeError(
+        "Cell 7A v3 failed: live ENGINE.one is not bound to current Engine.one."
+    )
+
+# Verify direct Validator execution with an unseen-vocabulary candidate after
+# explicit STATE clearing. This is a runtime-state test, not a score assertion.
+STATE.clear()
+_ensure_runtime_state()
+if _test_profile is not None:
+    _u_source = "Models predicting regional demand inform the allocation process."
+    _u_candidate = Candidate(
+        "Models that predict regional demand inform the allocation process.",
+        "Balanced",
+        "universal_participial_modifier",
+        "runtime-state universal self-test",
+        .87,
+    )
+    _u_analysis = Analyzer().analyze(_u_source, _test_profile, set())
+    try:
+        Validator().validate(
+            _u_source, _u_candidate, _u_analysis, _test_profile, set(), "Balanced"
+        )
+    except KeyError as exc:
+        raise RuntimeError(
+            "Cell 7A v3 failed universal Validator state test: " + repr(exc)
+        )
+
+RUNTIME_COMPATIBILITY_7A = {
+    "version": "3",
+    "aligned_cell7": "v5",
+    "rule_count": len(RULES),
+    "active": True,
+    "engine_wrapper": getattr(Engine.one, "__name__", ""),
+    "live_engine_binding": True,
+}
+
 print("=" * 78)
-print("CELL 7A RUNTIME-STATE COMPATIBILITY v2 LOADED")
+print("CELL 7A RUNTIME-STATE COMPATIBILITY v3 LOADED")
 print("=" * 78)
-print("Aligned Cell 7 version: v4")
+print("Aligned Cell 7 version: v5")
 print("STATE['warnings'] initialization: active")
 print("Legacy _surface_key alias: active")
 print("Validator direct-call safety: active")
@@ -4875,16 +6940,19 @@ print("Ranker direct-call safety: active")
 print("Engine.one direct-call safety: active")
 print("Rerun-safe wrapper restoration: active")
 print("Direct Validator state self-test: PASSED")
+print("Unseen-vocabulary Validator state self-test: PASSED")
+print("Live ENGINE binding check: PASSED")
+print("Runtime marker: RUNTIME_COMPATIBILITY_7A active")
 print("ENGINE recreated: active")
 print("Registered transformation rules:", len(RULES))
 print("Expected rule count:", EXPECTED_7A_RULE_COUNT)
 print("=" * 78)
 
 
-# ===== SOURCE NOTEBOOK CELL 13 =====
-#@title 7B. DETERMINISTIC MUST-PARAPHRASE ORCHESTRATOR v2.1
+# ===== SOURCE: runtime/cell7b.py =====
+#@title 7B. DETERMINISTIC MUST-PARAPHRASE ORCHESTRATOR v3 — 42-rule universal alignment
 # Complete replacement for Cell 7B.
-# Run after Cell 7A v2 and before Cells 8, 8A, 9, and 10.
+# Run after Cell 7A v3 and before Cells 8, 8A, 9, and 10.
 #
 # This orchestration layer does not generate language itself.
 # It performs a bounded search over the three existing deterministic modes,
@@ -4893,7 +6961,7 @@ print("=" * 78)
 
 from collections import Counter
 
-EXPECTED_7B_RULE_COUNT = 30
+EXPECTED_7B_RULE_COUNT = 42
 
 _REQUIRED_7B = [
     "STATE", "RULES", "Engine", "ENGINE", "Validator", "Ranker",
@@ -4904,7 +6972,7 @@ _missing_7b = [name for name in _REQUIRED_7B if name not in globals()]
 if _missing_7b:
     raise RuntimeError(
         "Cell 7B cannot run. Missing: " + ", ".join(_missing_7b)
-        + ". Run Cell 7 v4.3 and Cell 7A v2 first."
+        + ". Run Cell 7 v5 and Cell 7A v3 first."
     )
 
 if len(RULES) != EXPECTED_7B_RULE_COUNT:
@@ -4913,10 +6981,10 @@ if len(RULES) != EXPECTED_7B_RULE_COUNT:
     )
 
 # Verify that 7A v2, not an older wrapper, is installed.
-if getattr(Engine.one, "__name__", "") != "_one_with_runtime_state_v2":
+if getattr(Engine.one, "__name__", "") != "_one_with_runtime_state_v3":
     raise RuntimeError(
-        "Cell 7B requires Cell 7A v2 immediately before it. "
-        "Expected Engine.one wrapper '_one_with_runtime_state_v2'."
+        "Cell 7B requires Cell 7A v3 immediately before it. "
+        "Expected Engine.one wrapper '_one_with_runtime_state_v3'."
     )
 
 
@@ -5072,19 +7140,19 @@ def _mp_failure_reason(attempts):
 
 # Preserve the post-7A-v2 Engine.one once. If 7B v2 is rerun without
 # rerunning 7A, restore that exact base before installing this wrapper again.
-if not hasattr(Engine, "_nll_must_paraphrase_base_one_v2"):
-    Engine._nll_must_paraphrase_base_one_v2 = Engine.one
+if not hasattr(Engine, "_nll_must_paraphrase_base_one_v3"):
+    Engine._nll_must_paraphrase_base_one_v3 = Engine.one
 else:
-    Engine.one = Engine._nll_must_paraphrase_base_one_v2
+    Engine.one = Engine._nll_must_paraphrase_base_one_v3
 
 
-def _one_with_must_paraphrase_v2(self, sentence, profile, user_terms, mode):
+def _one_with_must_paraphrase_v3(self, sentence, profile, user_terms, mode):
     _ensure_runtime_state()
 
     requested_mode = mode if mode in _MODE_RETRY_ORDER else "Balanced"
 
     if not MUST_PARAPHRASE_ENABLED:
-        return Engine._nll_must_paraphrase_base_one_v2(
+        return Engine._nll_must_paraphrase_base_one_v3(
             self, sentence, profile, user_terms, requested_mode
         )
 
@@ -5092,7 +7160,7 @@ def _one_with_must_paraphrase_v2(self, sentence, profile, user_terms, mode):
     attempted_results = []
 
     for attempted_mode in _MODE_RETRY_ORDER[requested_mode]:
-        result = Engine._nll_must_paraphrase_base_one_v2(
+        result = Engine._nll_must_paraphrase_base_one_v3(
             self, sentence, profile, user_terms, attempted_mode
         )
         attempt = _mp_result_summary(result, attempted_mode)
@@ -5162,7 +7230,7 @@ def _one_with_must_paraphrase_v2(self, sentence, profile, user_terms, mode):
     return fallback
 
 
-Engine.one = _one_with_must_paraphrase_v2
+Engine.one = _one_with_must_paraphrase_v3
 ENGINE = Engine()
 
 
@@ -5170,16 +7238,16 @@ ENGINE = Engine()
 # 3. SELF-TESTS
 # =====================================================================
 
-if getattr(Engine.one, "__name__", "") != "_one_with_must_paraphrase_v2":
-    raise RuntimeError("Cell 7B v2.1 failed: Engine.one wrapper not installed.")
+if getattr(Engine.one, "__name__", "") != "_one_with_must_paraphrase_v3":
+    raise RuntimeError("Cell 7B v3 failed: Engine.one wrapper not installed.")
 
-if not hasattr(Engine, "_nll_must_paraphrase_base_one_v2"):
-    raise RuntimeError("Cell 7B v2.1 failed: base Engine.one was not preserved.")
+if not hasattr(Engine, "_nll_must_paraphrase_base_one_v3"):
+    raise RuntimeError("Cell 7B v3 failed: base Engine.one was not preserved.")
 
 for preferred, order in _MODE_RETRY_ORDER.items():
     if len(order) != 3 or order[0] != preferred or len(set(order)) != 3:
         raise RuntimeError(
-            f"Cell 7B v2 failed retry order for {preferred}: {order}"
+            f"Cell 7B v3 failed retry order for {preferred}: {order}"
         )
 
 # End-to-end orchestration smoke test using a known transformable sentence.
@@ -5198,19 +7266,43 @@ _test_mp = _test_trace.get("must_paraphrase", {}) or {}
 
 if getattr(_test_result, "status", "") != "SUCCESS":
     raise RuntimeError(
-        "Cell 7B v2 smoke test failed: known transformable sentence did not succeed."
+        "Cell 7B v3 smoke test failed: known transformable sentence did not succeed."
     )
 if not _mp_changed(_test_result.original, _test_result.revised):
     raise RuntimeError(
-        "Cell 7B v2 smoke test failed: successful result was unchanged."
+        "Cell 7B v3 smoke test failed: successful result was unchanged."
     )
 if _test_mp.get("outcome") != "SAFE_CHANGED_OUTPUT":
     raise RuntimeError(
-        "Cell 7B v2 smoke test failed: orchestration trace missing safe-change outcome."
+        "Cell 7B v3 smoke test failed: orchestration trace missing safe-change outcome."
     )
 if _test_mp.get("requested_mode") != "Balanced":
     raise RuntimeError(
-        "Cell 7B v2.1 smoke test failed: requested mode was not preserved."
+        "Cell 7B v3 smoke test failed: requested mode was not preserved."
+    )
+
+# Universal unseen-vocabulary orchestration smoke test. The generator may
+# select either a specialized or universal safe candidate, but the result must
+# carry a nonempty bounded-attempt trace.
+_u_sentence = "Models predicting regional demand inform the allocation process."
+_u_profile, _ = ENGINE.route(_u_sentence, "Auto Detect")
+_u_result = ENGINE.one(_u_sentence, _u_profile, set(), "Balanced")
+_u_trace = _mp_trace(_u_result)
+_u_mp = _u_trace.get("must_paraphrase", {}) or {}
+if int(_u_mp.get("attempt_count", 0) or 0) < 1:
+    raise RuntimeError(
+        "Cell 7B v3 universal smoke test failed: bounded-attempt trace is missing."
+    )
+if _u_mp.get("outcome") not in {
+    "SAFE_CHANGED_OUTPUT",
+    "ORIGINAL_PRESERVED_AFTER_EXHAUSTIVE_SAFE_SEARCH",
+}:
+    raise RuntimeError(
+        "Cell 7B v3 universal smoke test failed: orchestration outcome is missing."
+    )
+if getattr(_u_result, "status", "") == "SUCCESS" and not _mp_changed(_u_result.original, _u_result.revised):
+    raise RuntimeError(
+        "Cell 7B v3 universal smoke test failed: SUCCESS result was unchanged."
     )
 
 # Verify the live ENGINE instance is bound to the orchestration wrapper,
@@ -5218,11 +7310,11 @@ if _test_mp.get("requested_mode") != "Balanced":
 _live_func = getattr(getattr(ENGINE, "one", None), "__func__", None)
 if _live_func is not Engine.one:
     raise RuntimeError(
-        "Cell 7B v2.1 failed: live ENGINE.one is not bound to current Engine.one."
+        "Cell 7B v3 failed: live ENGINE.one is not bound to current Engine.one."
     )
-if getattr(ENGINE.one, "__name__", "") != "_one_with_must_paraphrase_v2":
+if getattr(ENGINE.one, "__name__", "") != "_one_with_must_paraphrase_v3":
     raise RuntimeError(
-        "Cell 7B v2.1 failed: live ENGINE instance is not using must-paraphrase."
+        "Cell 7B v3 failed: live ENGINE instance is not using must-paraphrase."
     )
 
 # Document-level trace survival test. This catches the exact integration
@@ -5237,39 +7329,42 @@ _doc_probe = ENGINE.process(
 )
 if not getattr(_doc_probe, "sentences", None):
     raise RuntimeError(
-        "Cell 7B v2.1 failed: document-level probe returned no sentence results."
+        "Cell 7B v3 failed: document-level probe returned no sentence results."
     )
 _doc_sentence = _doc_probe.sentences[0]
 _doc_trace = _mp_trace(_doc_sentence)
 _doc_mp = _doc_trace.get("must_paraphrase", {}) or {}
 if int(_doc_mp.get("attempt_count", 0) or 0) < 1:
     raise RuntimeError(
-        "Cell 7B v2.1 failed: must-paraphrase attempt trace did not survive Engine.process."
+        "Cell 7B v3 failed: must-paraphrase attempt trace did not survive Engine.process."
     )
 if _doc_mp.get("outcome") not in {
     "SAFE_CHANGED_OUTPUT",
     "ORIGINAL_PRESERVED_AFTER_EXHAUSTIVE_SAFE_SEARCH",
 }:
     raise RuntimeError(
-        "Cell 7B v2.1 failed: document-level orchestration outcome is missing."
+        "Cell 7B v3 failed: document-level orchestration outcome is missing."
     )
 
 # Stable runtime markers for later cells. Prefer these markers over relying
 # only on function-name strings.
 MUST_PARAPHRASE_RUNTIME = {
-    "version": "2.1",
+    "version": "3",
     "active": True,
     "engine_class_wrapper": getattr(Engine.one, "__name__", ""),
     "engine_instance_wrapper": getattr(ENGINE.one, "__name__", ""),
     "document_trace_verified": True,
     "rule_count": len(RULES),
+    "aligned_cell7": "v5",
+    "aligned_cell7a": "v3",
+    "universal_trace_verified": True,
 }
 
 print("=" * 78)
-print("CELL 7B DETERMINISTIC MUST-PARAPHRASE ORCHESTRATOR v2.1 LOADED")
+print("CELL 7B DETERMINISTIC MUST-PARAPHRASE ORCHESTRATOR v3 LOADED")
 print("=" * 78)
-print("Aligned Cell 7 version: v4.3")
-print("Aligned Cell 7A version: v2")
+print("Aligned Cell 7 version: v5")
+print("Aligned Cell 7A version: v3")
 print("Requested-mode-first search: active")
 print("Minimal/Balanced/Structural retry: active")
 print("Validator + Ranker deterministic judge: active")
@@ -5278,6 +7373,7 @@ print("Realization safeguard relaxation: disabled")
 print("Unchanged-output preservation reason: active")
 print("Bounded retry loop: active")
 print("Sentence-level orchestration smoke test: PASSED")
+print("Unseen-vocabulary orchestration smoke test: PASSED")
 print("Live ENGINE binding check: PASSED")
 print("Document-level trace survival: PASSED")
 print("Runtime marker: MUST_PARAPHRASE_RUNTIME active")
@@ -5286,740 +7382,3 @@ print("ENGINE recreated: active")
 print("Registered transformation rules:", len(RULES))
 print("Expected rule count:", EXPECTED_7B_RULE_COUNT)
 print("=" * 78)
-
-
-# ===== SOURCE NOTEBOOK CELL 17 =====
-#@title 9. PROFESSIONAL GRADIO UI v5.1 — FULL 30-RULE DIAGNOSTICS
-# Complete replacement for Cell 9.
-# Compatible with Cell 5 v4.1, Cell 5A v3.4, Cell 6 v5.1,
-# Cell 7 v4, Cell 7A v2, Cell 7B v2, Cell 8 v4, and Cell 8A v2.
-
-import json
-import html
-import re
-import tempfile
-import time
-import uuid
-from collections import Counter
-from pathlib import Path
-from dataclasses import asdict, is_dataclass
-
-import pandas as pd
-import gradio as gr
-
-
-# =====================================================================
-# 1. PREFLIGHT
-# =====================================================================
-
-EXPECTED_RULE_COUNT = 30
-
-_REQUIRED_CELL9 = [
-    "ENGINE", "Engine", "Analyzer", "Generator", "Validator", "Ranker",
-    "RULES", "PROFILES", "realization_issues",
-]
-
-_missing_cell9 = [name for name in _REQUIRED_CELL9 if name not in globals()]
-if _missing_cell9:
-    raise RuntimeError(
-        "Cell 9 cannot run. Missing: " + ", ".join(_missing_cell9)
-        + ". Run Cells 1–8A in order first."
-    )
-
-if len(RULES) != EXPECTED_RULE_COUNT:
-    raise RuntimeError(
-        f"Cell 9 expected {EXPECTED_RULE_COUNT} registered transformation "
-        f"rules, but found {len(RULES)}. Rerun Cells 5, 5A, 6, 7, 7A, "
-        "and 7B in order."
-    )
-
-MUST_PARAPHRASE_ACTIVE = (
-    getattr(Engine.one, "__name__", "") == "_one_with_must_paraphrase_v2"
-)
-
-if not MUST_PARAPHRASE_ACTIVE:
-    raise RuntimeError(
-        "Cell 9 requires the Cell 7B v2 must-paraphrase orchestrator. "
-        "Run Cell 7B v2 before Cell 9."
-    )
-
-
-# =====================================================================
-# 2. DETERMINISTIC SETTINGS
-# =====================================================================
-
-def _set_cfg_flag(name, value):
-    if "CFG" in globals():
-        try:
-            setattr(CFG, name, bool(value))
-        except Exception:
-            pass
-
-
-def _apply_ui_settings(use_stanza, use_language_tool):
-    # No generative/model-assisted candidate production in this UI.
-    _set_cfg_flag("mlm", False)
-    _set_cfg_flag("sts", False)
-    _set_cfg_flag("nli", False)
-    _set_cfg_flag("online", False)
-
-    # Optional read-only analysis resources.
-    _set_cfg_flag("stanza", use_stanza)
-    _set_cfg_flag("lt", use_language_tool)
-
-
-# =====================================================================
-# 3. GENERAL HELPERS
-# =====================================================================
-
-def _json_safe(value):
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if is_dataclass(value):
-        return _json_safe(asdict(value))
-    if isinstance(value, dict):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [_json_safe(item) for item in value]
-    if hasattr(value, "tolist"):
-        try:
-            return _json_safe(value.tolist())
-        except Exception:
-            pass
-    if hasattr(value, "item"):
-        try:
-            return _json_safe(value.item())
-        except Exception:
-            pass
-    if hasattr(value, "__dict__"):
-        try:
-            return _json_safe(vars(value))
-        except Exception:
-            pass
-    return str(value)
-
-
-def _file_path(uploaded_file):
-    if uploaded_file is None:
-        return None
-    if isinstance(uploaded_file, str):
-        return uploaded_file
-    return getattr(uploaded_file, "name", None) or str(uploaded_file)
-
-
-def _read_input_text(typed_text, uploaded_file):
-    typed_text = str(typed_text or "")
-    if typed_text.strip():
-        return typed_text.strip(), "typed_text"
-
-    path_value = _file_path(uploaded_file)
-    if not path_value:
-        raise gr.Error("Enter text or upload a TXT, DOCX, or text-based PDF.")
-
-    path = Path(path_value)
-    if not path.exists():
-        raise gr.Error("The uploaded file could not be found.")
-
-    suffix = path.suffix.lower()
-    if suffix == ".txt":
-        return path.read_text(encoding="utf-8", errors="replace").strip(), path.name
-
-    if suffix == ".docx":
-        from docx import Document
-        document = Document(str(path))
-        text = "\n\n".join(p.text for p in document.paragraphs).strip()
-        return text, path.name
-
-    if suffix == ".pdf":
-        try:
-            import fitz
-        except Exception as exc:
-            raise gr.Error("PyMuPDF is unavailable: " + str(exc))
-        pdf = fitz.open(str(path))
-        try:
-            text = "\n\n".join(page.get_text("text") for page in pdf).strip()
-        finally:
-            pdf.close()
-        if not text:
-            raise gr.Error(
-                "The PDF contains no extractable text. Scanned PDFs require OCR."
-            )
-        return text, path.name
-
-    raise gr.Error("Unsupported file type. Use TXT, DOCX, or text-based PDF.")
-
-
-def _trace(item):
-    value = getattr(item, "diagnostics", None)
-    if value is None:
-        value = getattr(item, "trace", None)
-    return dict(value or {})
-
-
-def _checks(item):
-    return dict(getattr(item, "checks", None) or {})
-
-
-def _changed(item):
-    return str(getattr(item, "original", "")) != str(getattr(item, "revised", ""))
-
-
-# =====================================================================
-# 4. DIAGNOSTIC TABLES
-# =====================================================================
-
-def _sentence_rows(result):
-    rows = []
-    for number, item in enumerate(list(getattr(result, "sentences", []) or []), 1):
-        trace = _trace(item)
-        selected = trace.get("selected") or {}
-        generated = trace.get("generated_by_lane", {}) or {}
-        must = trace.get("must_paraphrase", {}) or {}
-        attempts = must.get("attempts", []) or []
-        rows.append({
-            "Sentence": number,
-            "Status": getattr(item, "status", ""),
-            "Changed": _changed(item),
-            "Requested mode": must.get("requested_mode", getattr(result, "mode", "")),
-            "Accepted mode": must.get("accepted_mode", ""),
-            "Attempts": must.get("attempt_count", len(attempts)),
-            "Must-paraphrase outcome": must.get("outcome", ""),
-            "Detected families": " | ".join(list(getattr(item, "families", []) or [])),
-            "Selected family": getattr(item, "family", None) or selected.get("family") or "",
-            "Selected lane": selected.get("lane", ""),
-            "Selected score": selected.get("score"),
-            "Minimal candidates": generated.get("Minimal", 0),
-            "Balanced candidates": generated.get("Balanced", 0),
-            "Structural candidates": generated.get("Structural", 0),
-            "Before final filter": trace.get("generated_before_final_filter"),
-            "After final filter": trace.get("generated_after_final_filter"),
-            "Original": getattr(item, "original", ""),
-            "Revised": getattr(item, "revised", ""),
-            "Reason": getattr(item, "reason", ""),
-        })
-    return rows
-
-
-def _routing_rows(result):
-    rows = []
-    for number, item in enumerate(list(getattr(result, "sentences", []) or []), 1):
-        trace = _trace(item)
-        applicable = trace.get("applicable", {}) or {}
-        generated = trace.get("generated_by_lane", {}) or {}
-        rows.append({
-            "Sentence": number,
-            "Status": getattr(item, "status", ""),
-            "Detected families": " | ".join(
-                trace.get("detected_families", [])
-                or list(getattr(item, "families", []) or [])
-            ),
-            "Minimal rules": " | ".join(applicable.get("Minimal", []) or []),
-            "Balanced rules": " | ".join(applicable.get("Balanced", []) or []),
-            "Structural rules": " | ".join(applicable.get("Structural", []) or []),
-            "Minimal generated": generated.get("Minimal", 0),
-            "Balanced generated": generated.get("Balanced", 0),
-            "Structural generated": generated.get("Structural", 0),
-            "Before final filter": trace.get("generated_before_final_filter"),
-            "After final filter": trace.get("generated_after_final_filter"),
-            "Rule errors": json.dumps(_json_safe(trace.get("rule_errors", [])), ensure_ascii=False),
-            "Terminal rejections": json.dumps(_json_safe(trace.get("rejections", {})), ensure_ascii=False),
-        })
-    return rows
-
-
-def _realization_rows(result):
-    rows = []
-    for sentence_number, item in enumerate(list(getattr(result, "sentences", []) or []), 1):
-        for rejection_number, rejection in enumerate(
-            list(_trace(item).get("realization_rejections", []) or []), 1
-        ):
-            rows.append({
-                "Sentence": sentence_number,
-                "Rejection": rejection_number,
-                "Stage": rejection.get("stage", ""),
-                "Lane": rejection.get("lane", ""),
-                "Family/rule": rejection.get("rule", ""),
-                "Issues": " | ".join(rejection.get("issues", []) or []),
-                "Rejected text": rejection.get("text", ""),
-            })
-    if not rows:
-        rows.append({
-            "Sentence": 0, "Rejection": 0, "Stage": "", "Lane": "",
-            "Family/rule": "", "Issues": "None", "Rejected text": "",
-        })
-    return rows
-
-
-def _candidate_rows(result):
-    rows = []
-    for sentence_number, item in enumerate(list(getattr(result, "sentences", []) or []), 1):
-        candidates = list(_trace(item).get("candidate_traces", []) or [])
-        if not candidates:
-            rows.append({
-                "Sentence": sentence_number,
-                "Candidate": 0,
-                "Lane": "",
-                "Family": "",
-                "Accepted": False,
-                "Score": None,
-                "Change": None,
-                "Failures": "",
-                "Rejection reasons": "No candidate trace available",
-                "Candidate text": "",
-            })
-            continue
-        for candidate_number, candidate in enumerate(candidates, 1):
-            rows.append({
-                "Sentence": sentence_number,
-                "Candidate": candidate_number,
-                "Lane": candidate.get("lane", ""),
-                "Family": candidate.get("family", ""),
-                "Accepted": candidate.get("accepted", False),
-                "Score": candidate.get("score"),
-                "Change": candidate.get("change"),
-                "Failures": " | ".join(candidate.get("failures", []) or []),
-                "Rejection reasons": json.dumps(
-                    _json_safe(candidate.get("rejection_reasons", [])),
-                    ensure_ascii=False,
-                ),
-                "Candidate text": candidate.get("text", ""),
-            })
-    return rows
-
-
-def _attempt_rows(result):
-    rows = []
-    for sentence_number, item in enumerate(list(getattr(result, "sentences", []) or []), 1):
-        must = _trace(item).get("must_paraphrase", {}) or {}
-        attempts = must.get("attempts", []) or []
-        if not attempts:
-            rows.append({
-                "Sentence": sentence_number, "Attempt": 0, "Mode": "",
-                "Status": "", "Changed": False, "Selected family": "",
-                "Failures": "", "Realization issues": "",
-                "Generated after filter": None, "Revised": "",
-            })
-            continue
-        for attempt_number, attempt in enumerate(attempts, 1):
-            rows.append({
-                "Sentence": sentence_number,
-                "Attempt": attempt_number,
-                "Mode": attempt.get("attempted_mode", ""),
-                "Status": attempt.get("status", ""),
-                "Changed": attempt.get("changed", False),
-                "Selected family": attempt.get("selected_family", ""),
-                "Failures": " | ".join(attempt.get("failures", []) or []),
-                "Realization issues": " | ".join(attempt.get("realization_issues", []) or []),
-                "Generated after filter": attempt.get("generated_after_final_filter"),
-                "Revised": attempt.get("revised", ""),
-            })
-    return rows
-
-
-def _finding_rows(result):
-    rows = []
-    for finding in list(getattr(result, "findings", []) or []):
-        safe = _json_safe(finding)
-        rows.append(safe if isinstance(safe, dict) else {"Finding": safe})
-    return rows
-
-
-# =====================================================================
-# 5. SUMMARY AND FULL PAYLOAD
-# =====================================================================
-
-def _summary_markdown(result):
-    sentences = list(getattr(result, "sentences", []) or [])
-    total = len(sentences)
-    successes = sum(getattr(item, "status", "") == "SUCCESS" for item in sentences)
-    changed = sum(_changed(item) for item in sentences)
-    statuses = Counter(getattr(item, "status", "UNKNOWN") for item in sentences)
-    attempts = sum(
-        int((_trace(item).get("must_paraphrase", {}) or {}).get("attempt_count", 0) or 0)
-        for item in sentences
-    )
-    preserved = sum(
-        (_trace(item).get("must_paraphrase", {}) or {}).get("outcome")
-        == "ORIGINAL_PRESERVED_AFTER_EXHAUSTIVE_SAFE_SEARCH"
-        for item in sentences
-    )
-    status_text = ", ".join(f"{name}: {count}" for name, count in sorted(statuses.items()))
-    warnings = list(getattr(result, "warnings", []) or [])
-    warning_text = "<br>".join(html.escape(str(x)) for x in warnings) if warnings else "None"
-
-    return f"""
-### Processing summary
-
-- **Discipline:** {getattr(result, 'discipline', '')}
-- **Routing evidence:** {', '.join(map(str, getattr(result, 'evidence', []) or [])) or 'default profile'}
-- **Writing Pattern Score:** {getattr(result, 'pattern_score', '')} — **{getattr(result, 'band', '')}**
-- **Registered transformation rules:** {len(RULES)}
-- **Must-paraphrase orchestrator:** {'Active' if MUST_PARAPHRASE_ACTIVE else 'Inactive'}
-- **Sentences processed:** {total}
-- **Successful selections:** {successes}
-- **Changed sentences:** {changed}
-- **Unchanged sentences:** {total - changed}
-- **Total bounded attempts:** {attempts}
-- **Preserved after exhaustive safe search:** {preserved}
-- **Terminal statuses:** {status_text or 'None'}
-- **Warnings:** {warning_text}
-
-> The Writing Pattern Score describes observable structural and stylistic characteristics only. It does not identify authorship.
-"""
-
-
-def _full_payload(result, source_name):
-    sentences = []
-    for number, item in enumerate(list(getattr(result, "sentences", []) or []), 1):
-        sentences.append({
-            "sentence": number,
-            "status": getattr(item, "status", ""),
-            "original": getattr(item, "original", ""),
-            "revised": getattr(item, "revised", ""),
-            "families": _json_safe(getattr(item, "families", [])),
-            "selected_family": getattr(item, "family", None),
-            "reason": getattr(item, "reason", ""),
-            "checks": _json_safe(_checks(item)),
-            "trace": _json_safe(_trace(item)),
-        })
-
-    return {
-        "source_name": source_name,
-        "workflow": getattr(result, "workflow", ""),
-        "mode": getattr(result, "mode", ""),
-        "discipline": getattr(result, "discipline", ""),
-        "routing_evidence": _json_safe(getattr(result, "evidence", [])),
-        "writing_pattern_score": getattr(result, "pattern_score", None),
-        "writing_pattern_band": getattr(result, "band", ""),
-        "warnings": _json_safe(getattr(result, "warnings", [])),
-        "stats": _json_safe(getattr(result, "stats", {})),
-        "registered_rule_count": len(RULES),
-        "must_paraphrase_active": MUST_PARAPHRASE_ACTIVE,
-        "must_paraphrase_wrapper": getattr(Engine.one, "__name__", ""),
-        "rewrite_configuration": {
-            "deterministic_rules": True,
-            "masked_language_model": False,
-            "sts_model": False,
-            "nli_model": False,
-            "online_lexicon": False,
-            "language_tool_optional": bool(getattr(globals().get("CFG", object()), "lt", False)),
-        },
-        "registered_rules": [
-            {
-                "name": registered.name,
-                "lanes": sorted(registered.lanes),
-                "families": sorted(registered.families),
-                "priority": registered.priority,
-            }
-            for registered in RULES
-        ],
-        "sentences": sentences,
-    }
-
-
-# =====================================================================
-# 6. REPORTS
-# =====================================================================
-
-def _write_reports(result, source_name, payload):
-    folder = Path(tempfile.mkdtemp(prefix="nll_review_"))
-    stem = Path(source_name or "nll_input").stem
-    token = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
-
-    txt_path = folder / f"{stem}_{token}_revised.txt"
-    json_path = folder / f"{stem}_{token}_diagnostics.json"
-    docx_path = folder / f"{stem}_{token}_review.docx"
-    html_path = folder / f"{stem}_{token}_review.html"
-
-    revised = str(getattr(result, "revised", ""))
-    txt_path.write_text(revised, encoding="utf-8")
-    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    from docx import Document
-    document = Document()
-    document.add_heading("NLL Universal Professional Editor — Review", level=0)
-    document.add_paragraph("Discipline: " + str(getattr(result, "discipline", "")))
-    document.add_paragraph(
-        "Writing Pattern Score: " + str(getattr(result, "pattern_score", ""))
-        + " — " + str(getattr(result, "band", ""))
-    )
-    document.add_paragraph(
-        "The Writing Pattern Score describes observable structural and stylistic "
-        "characteristics only. It does not identify authorship."
-    )
-    document.add_heading("Revised text", level=1)
-    for paragraph in re.split(r"\n\s*\n", revised):
-        document.add_paragraph(paragraph)
-
-    document.add_heading("Sentence review", level=1)
-    for number, item in enumerate(list(getattr(result, "sentences", []) or []), 1):
-        trace = _trace(item)
-        document.add_heading(f"Sentence {number}: {getattr(item, 'status', '')}", level=2)
-        document.add_paragraph("Original: " + str(getattr(item, "original", "")))
-        document.add_paragraph("Revised: " + str(getattr(item, "revised", "")))
-        document.add_paragraph("Reason: " + str(getattr(item, "reason", "")))
-        document.add_paragraph(
-            "Must-paraphrase: "
-            + json.dumps(_json_safe(trace.get("must_paraphrase", {})), ensure_ascii=False)
-        )
-    document.save(str(docx_path))
-
-    rows = _sentence_rows(result)
-    body = "".join(
-        "<tr>"
-        f"<td>{row['Sentence']}</td>"
-        f"<td>{html.escape(str(row['Status']))}</td>"
-        f"<td>{html.escape(str(row['Accepted mode']))}</td>"
-        f"<td>{html.escape(str(row['Detected families']))}</td>"
-        f"<td>{html.escape(str(row['Original']))}</td>"
-        f"<td>{html.escape(str(row['Revised']))}</td>"
-        f"<td>{html.escape(str(row['Reason']))}</td>"
-        "</tr>"
-        for row in rows
-    )
-    html_path.write_text(
-        f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<title>NLL Review</title><style>
-body{{font-family:Arial,sans-serif;max-width:1500px;margin:30px auto;color:#172033}}
-h1,h2{{color:#123b66}}table{{border-collapse:collapse;width:100%}}
-th,td{{border:1px solid #cbd5e1;padding:8px;vertical-align:top;text-align:left}}
-th{{background:#eaf2fb}}pre{{white-space:pre-wrap;background:#f8fafc;padding:12px}}
-</style></head><body>
-<h1>NLL Universal Professional Editor — Review</h1>
-<p><strong>Rules:</strong> {len(RULES)} | <strong>Must paraphrase:</strong> {MUST_PARAPHRASE_ACTIVE}</p>
-<h2>Revised text</h2><pre>{html.escape(revised)}</pre>
-<h2>Sentence review</h2><table><thead><tr><th>#</th><th>Status</th><th>Mode</th>
-<th>Families</th><th>Original</th><th>Revised</th><th>Reason</th></tr></thead>
-<tbody>{body}</tbody></table>
-<h2>Full diagnostics</h2><pre>{html.escape(json.dumps(payload, ensure_ascii=False, indent=2))}</pre>
-</body></html>""",
-        encoding="utf-8",
-    )
-
-    return [str(txt_path), str(docx_path), str(json_path), str(html_path)]
-
-
-# =====================================================================
-# 7. MAIN CALLBACK
-# =====================================================================
-
-def run_ui_with_full_diagnostics(
-    typed_text,
-    uploaded_file,
-    workflow,
-    mode,
-    discipline,
-    protected_terms,
-    use_stanza,
-    use_language_tool,
-    progress=gr.Progress(),
-):
-    source_text, source_name = _read_input_text(typed_text, uploaded_file)
-    if not source_text.strip():
-        raise gr.Error("No readable text was provided.")
-
-    _apply_ui_settings(use_stanza, use_language_tool)
-    progress(0.02, desc="Preparing request")
-
-    try:
-        result = ENGINE.process(
-            source_text, workflow, mode, discipline, protected_terms, progress
-        )
-    except TypeError:
-        result = ENGINE.process(
-            text=source_text,
-            workflow=workflow,
-            mode=mode,
-            discipline=discipline,
-            terms_text=protected_terms,
-            progress=progress,
-        )
-
-    progress(0.86, desc="Building diagnostics")
-    payload = _full_payload(result, source_name)
-    files = _write_reports(result, source_name, payload)
-    progress(1.0, desc="Complete")
-
-    return (
-        getattr(result, "revised", source_text),
-        _summary_markdown(result),
-        pd.DataFrame(_sentence_rows(result)),
-        pd.DataFrame(_routing_rows(result)),
-        pd.DataFrame(_attempt_rows(result)),
-        pd.DataFrame(_realization_rows(result)),
-        pd.DataFrame(_candidate_rows(result)),
-        pd.DataFrame(_finding_rows(result)),
-        payload,
-        files,
-    )
-
-
-# =====================================================================
-# 8. PROFESSIONAL GRADIO UI
-# =====================================================================
-
-CELL9_CSS = """
-.gradio-container { max-width: 1650px !important; }
-#nll-title { text-align:center; margin-bottom:4px; color:#123b66; }
-#nll-subtitle { text-align:center; color:#596779; margin-bottom:16px; }
-.nll-panel { border:1px solid #d5dee8; border-radius:14px; padding:12px; background:#fbfdff; }
-.nll-note { background:#fff8dc; border-left:4px solid #d7a100; padding:8px 12px; }
-.nll-ok { background:#e8f6ee; border-left:4px solid #238636; padding:8px 12px; }
-"""
-
-
-with gr.Blocks(css=CELL9_CSS, title="NLL Universal Professional Editor") as NLL_APP:
-    gr.Markdown("# NLL Universal Professional Editor", elem_id="nll-title")
-    gr.Markdown(
-        "Deterministic, non-generative rewriting with must-paraphrase orchestration, "
-        "meaning safeguards, and complete sentence/candidate diagnostics.",
-        elem_id="nll-subtitle",
-    )
-
-    gr.Markdown(
-        f"**System ready:** {len(RULES)} rules | Must-paraphrase active | "
-        "Cell 5A realization gate active | Cell 7 judge active",
-        elem_classes="nll-ok",
-    )
-
-    with gr.Row(equal_height=False):
-        with gr.Column(scale=1, elem_classes="nll-panel"):
-            gr.Markdown("## Input and controls")
-            input_text = gr.Textbox(
-                label="Text",
-                lines=20,
-                placeholder="Paste academic, contract, policy, technical, business, or professional text.",
-            )
-            input_file = gr.File(
-                label="Optional file upload",
-                file_types=[".txt", ".docx", ".pdf"],
-                type="filepath",
-            )
-            workflow_control = gr.Radio(
-                choices=["Scan Only", "Scan & Neutralize", "Edit / Paraphrase Only"],
-                value="Edit / Paraphrase Only",
-                label="Workflow",
-            )
-            mode_control = gr.Radio(
-                choices=["Minimal", "Balanced", "Structural"],
-                value="Balanced",
-                label="Preferred rewrite mode",
-            )
-            discipline_control = gr.Dropdown(
-                choices=["Auto Detect"] + list(PROFILES.keys()),
-                value="Auto Detect",
-                label="Discipline",
-            )
-            protected_terms_control = gr.Textbox(
-                label="Immutable/user-protected terms",
-                placeholder="Comma, semicolon, or line-separated terms, e.g., WSC, TxDOT, ALCEF-RSF",
-                lines=3,
-            )
-            with gr.Accordion("Optional non-generative analysis resources", open=False):
-                stanza_control = gr.Checkbox(
-                    value=bool(getattr(globals().get("CFG", object()), "stanza", False)),
-                    label="Stanza parsing support",
-                )
-                language_tool_control = gr.Checkbox(
-                    value=bool(getattr(globals().get("CFG", object()), "lt", False)),
-                    label="Local LanguageTool comparison",
-                )
-            analyze_button = gr.Button("Analyze / Revise", variant="primary", size="lg")
-            gr.Markdown(
-                "The selected mode is attempted first. If no safe change survives, "
-                "the other modes are searched. The original is retained only after "
-                "all safe deterministic options are exhausted.",
-                elem_classes="nll-note",
-            )
-
-        with gr.Column(scale=1, elem_classes="nll-panel"):
-            gr.Markdown("## Revised output and review")
-            revised_output = gr.Textbox(label="Revised output", lines=20)
-            summary_output = gr.Markdown()
-
-            with gr.Tabs():
-                with gr.Tab("Sentence comparison"):
-                    sentence_table = gr.Dataframe(
-                        label="Original, revised, mode, family, and judge outcome",
-                        interactive=False,
-                        wrap=True,
-                    )
-                with gr.Tab("Routing diagnostics"):
-                    routing_table = gr.Dataframe(
-                        label="Detected families, applicable rules, and generated candidates",
-                        interactive=False,
-                        wrap=True,
-                    )
-                with gr.Tab("Must-paraphrase attempts"):
-                    attempt_table = gr.Dataframe(
-                        label="Requested-mode-first judge and retry attempts",
-                        interactive=False,
-                        wrap=True,
-                    )
-                with gr.Tab("Realization rejections"):
-                    realization_table = gr.Dataframe(
-                        label="Candidates rejected by Cell 5A",
-                        interactive=False,
-                        wrap=True,
-                    )
-                with gr.Tab("Candidate diagnostics"):
-                    candidate_table = gr.Dataframe(
-                        label="Validated candidates, scores, and rejection reasons",
-                        interactive=False,
-                        wrap=True,
-                    )
-                with gr.Tab("Writing-pattern findings"):
-                    findings_table = gr.Dataframe(
-                        label="Observable structural and stylistic findings",
-                        interactive=False,
-                        wrap=True,
-                    )
-                with gr.Tab("Full JSON diagnostics"):
-                    diagnostic_json = gr.JSON(label="Complete diagnostic payload")
-                with gr.Tab("Downloads"):
-                    download_output = gr.File(
-                        label="Download revised text and review reports",
-                        file_count="multiple",
-                    )
-
-    inputs = [
-        input_text, input_file, workflow_control, mode_control,
-        discipline_control, protected_terms_control,
-        stanza_control, language_tool_control,
-    ]
-    outputs = [
-        revised_output, summary_output, sentence_table, routing_table,
-        attempt_table, realization_table, candidate_table, findings_table,
-        diagnostic_json, download_output,
-    ]
-
-    analyze_button.click(
-        fn=run_ui_with_full_diagnostics,
-        inputs=inputs,
-        outputs=outputs,
-        show_progress="full",
-        concurrency_limit=1,
-    )
-
-NLL_APP.queue(default_concurrency_limit=1, max_size=8)
-
-print("=" * 76)
-print("CELL 9 PROFESSIONAL GRADIO UI v5.1 LOADED")
-print("=" * 76)
-print("Aligned pipeline: 5 v4.1 -> 5A v3.4 -> 6 v5.1 -> 7 v4 -> 7A v2 -> 7B v2 -> 8 v4 -> 8A v2")
-print("Registered transformation rules:", len(RULES))
-print("Expected rule count:", EXPECTED_RULE_COUNT)
-print("Must-paraphrase orchestrator: active")
-print("Cell 5A realization diagnostics: active")
-print("Sentence comparison: active")
-print("Routing diagnostics: active")
-print("Must-paraphrase attempt diagnostics: active")
-print("Candidate diagnostics: active")
-print("Writing Pattern Score terminology: active")
-print("LLM/MLM candidate generation: disabled")
-print("STS/NLI scoring: disabled")
-print("Online lexical fallback: disabled")
-print("TXT/DOCX/JSON/HTML downloads: active")
-print("=" * 76)
-
-# Gradio is mounted by the production ASGI app; do not launch here.

@@ -34,6 +34,11 @@ def rewrite():
         except TypeError:
             r = nll.ENGINE.process(text=text, workflow=workflow, mode=mode, discipline=discipline, terms_text=terms, progress=None)
         value = asdict(r) if is_dataclass(r) else r
+        from nll_v28_unified_pipeline import finalize
+        finished = finalize(text, value.get('revised', text), workflow, terms)
+        value = dict(value)
+        value['revised'] = finished['final_revised']
+        value['v28_unified'] = {k:finished[k] for k in ('proofreading_applied','validation')}
         return jsonify(value)
     except Exception:
         flask_app.logger.exception("NLL request failed")
